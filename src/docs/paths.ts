@@ -393,6 +393,60 @@ export const paths: swaggerJSDoc.Paths = {
   },
 
   // ─── Escrow ─────────────────────────────────────────────────────────────────
+  '/v1/deliveries/{id}/handoff/verify': {
+    post: {
+      tags: ['Deliveries'],
+      summary: 'Verify a delivery handoff QR token',
+      description:
+        'Validates and consumes a one-time handoff QR token for a delivery that is in progress.',
+      security: bearer,
+      parameters: [{ in: 'path', name: 'id', required: true, schema: { type: 'string' } }],
+      requestBody: {
+        required: true,
+        content: {
+          'application/json': {
+            schema: {
+              type: 'object',
+              required: ['token'],
+              properties: { token: { type: 'string' } },
+            },
+          },
+        },
+      },
+      responses: {
+        200: {
+          description: 'Handoff verified',
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                properties: {
+                  success: { type: 'boolean', example: true },
+                  data: {
+                    type: 'object',
+                    properties: {
+                      verified: { type: 'boolean', example: true },
+                      deliveryId: { type: 'string' },
+                      expiresAt: { type: 'integer' },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+        400: { $ref: '#/components/responses/ValidationError' },
+        401: { $ref: '#/components/responses/Unauthorized' },
+        404: { $ref: '#/components/responses/NotFound' },
+        409: {
+          description: 'QR token is expired or already used',
+          content: {
+            'application/json': { schema: { $ref: '#/components/schemas/ErrorResponse' } },
+          },
+        },
+      },
+    },
+  },
   '/v1/escrow/delivery/{deliveryId}': {
     get: {
       tags: ['Escrow'],

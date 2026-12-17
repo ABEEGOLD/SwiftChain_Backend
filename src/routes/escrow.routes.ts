@@ -4,6 +4,7 @@ import validate from '../middleware/validate';
 import { requireIdempotencyKey } from '../middlewares/idempotency';
 import { fundEscrowBodySchema } from '../validators/escrowValidator';
 import authenticate from '../middleware/authenticate';
+import { verifyEscrow } from '../controllers/escrowController';
 
 /**
  * Escrow routes.
@@ -12,6 +13,7 @@ import authenticate from '../middleware/authenticate';
  *
  * Endpoints:
  *   POST /api/v1/escrow/fund                  — record an on-chain escrow_funded event (idempotent)
+ *   GET  /api/v1/escrow/:id/verify             — versioned on-chain verification proof
  *   GET  /api/v1/escrow/delivery/:deliveryId  — escrow record for a delivery
  *   GET  /api/v1/escrow/contract/:contractId  — escrow record for a contract id
  *   POST /api/v1/escrow/sync                  — manually trigger an escrow_funded indexer poll
@@ -94,7 +96,95 @@ router.post(
 
 router.get('/delivery/:deliveryId', escrowController.getByDelivery.bind(escrowController));
 router.get('/contract/:contractId', escrowController.getByContract.bind(escrowController));
+router.get('/:id/verify', verifyEscrow);
 router.post('/sync', escrowController.sync.bind(escrowController));
 router.post('/release', escrowController.release.bind(escrowController));
+
+/**
+ * @openapi
+ * /v1/escrow/{id}/verify:
+ *   get:
+ *     tags: [Escrow]
+ *     summary: Get a versioned on-chain verification proof for an escrow
+ *     description: |
+ *       Derives a verification proof from indexed EventLog and EventCorrelation
+ *       records. Escrows without on-chain backing are returned as unverified.
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema:
+ *           type: string
+ *         description: Escrow id, delivery id, contract id, or transaction hash.
+ *     responses:
+ *       200:
+ *         description: Escrow verification proof
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 success:
+ *                   type: boolean
+ *                   example: true
+ *                 message:
+ *                   type: string
+ *                 data:
+ *                   $ref: '#/components/schemas/EscrowVerificationResponse'
+ *       400:
+ *         $ref: '#/components/responses/ValidationError'
+ *       401:
+ *         $ref: '#/components/responses/Unauthorized'
+ *       404:
+ *         $ref: '#/components/responses/NotFound'
+ */
+
+/**
+ * @openapi
+ * /v1/escrows/{id}/verify:
+ *   get:
+ *     tags: [Escrow]
+ *     summary: Get a versioned on-chain verification proof for an escrow (plural alias)
+ *     description: |
+ *       Alias of `/v1/escrow/{id}/verify`. Derives a verification proof from
+ *       indexed EventLog and EventCorrelation records.
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema:
+ *           type: string
+ *         description: Escrow id, delivery id, contract id, or transaction hash.
+ *     responses:
+ *       200:
+ *         description: Escrow verification proof
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 success:
+ *                   type: boolean
+ *                   example: true
+ *                 message:
+ *                   type: string
+ *                 data:
+ *                   $ref: '#/components/schemas/EscrowVerificationResponse'
+ *       400:
+ *         $ref: '#/components/responses/ValidationError'
+ *       401:
+ *         $ref: '#/components/responses/Unauthorized'
+ *       404:
+ *         $ref: '#/components/responses/NotFound'
+ */
+
+/** Router exposing only the plural `/v1/escrows/:id/verify` alias. */
+export const escrowVerificationRoutes = Router();
+escrowVerificationRoutes.use(authenticate);
+escrowVerificationRoutes.get('/:id/verify', verifyEscrow);
 
 export default router;

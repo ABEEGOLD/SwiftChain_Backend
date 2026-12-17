@@ -11,6 +11,7 @@ import { resolveQueryOptions } from '../middlewares/queryMiddleware';
 import type { IUser } from '../interfaces/IUser';
 import AppError from '../utils/AppError';
 import { sendSuccess } from '../utils/responseWrapper';
+import { escrowVerificationService } from '../services/escrowVerificationService';
 
 const requireAdmin = (req: Request): IUser => {
   const adminUser = (req as Request & { user?: IUser }).user;
@@ -146,6 +147,35 @@ export const retryExpiredEscrow = async (
     });
 
     sendSuccess(res, { escrow }, 'Expired escrow updated successfully.', StatusCodes.OK);
+  } catch (error) {
+    next(error);
+  }
+};
+
+// ─── GET /api/v1/escrows/:id/verify ────────────────────────────────────────────
+
+/**
+ * Returns a versioned on-chain verification proof for an escrow.
+ *
+ * Proof fields: escrow status, matching ledger sequence, transaction hash(es),
+ * confirmation timestamp and confirmation count. Escrows without any
+ * correlated EventLog evidence are returned with `verified: false`.
+ */
+export const verifyEscrow = async (
+  req: Request<{ id: string }>,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  try {
+    const proof = await escrowVerificationService.getVerificationProof(req.params.id);
+    sendSuccess(
+      res,
+      proof,
+      proof.verified
+        ? 'Escrow verified on-chain successfully.'
+        : 'Escrow has no on-chain verification proof.',
+      StatusCodes.OK,
+    );
   } catch (error) {
     next(error);
   }

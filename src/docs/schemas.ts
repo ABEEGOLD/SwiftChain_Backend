@@ -14,6 +14,38 @@ import swaggerJSDoc from 'swagger-jsdoc';
 type SchemaMap = NonNullable<swaggerJSDoc.Components['schemas']>;
 
 export const schemas: SchemaMap = {
+  EscrowVerificationResponse: {
+    type: 'object',
+    properties: {
+      schemaVersion: { type: 'string', example: '1.0' },
+      dtoVersion: { type: 'string', example: '1.0' },
+      escrowId: { type: 'string', nullable: true },
+      deliveryId: { type: 'string', nullable: true },
+      contractId: { type: 'string', nullable: true },
+      status: { type: 'string', nullable: true },
+      verified: { type: 'boolean' },
+      verificationStatus: { type: 'string', enum: ['verified', 'unverified'] },
+      ledgerSequence: { type: 'integer', nullable: true },
+      transactionHash: { type: 'string', nullable: true },
+      confirmedAt: { type: 'string', format: 'date-time', nullable: true },
+      confirmationCount: { type: 'integer', example: 0 },
+      proofs: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            eventType: { type: 'string' },
+            topic: { type: 'string' },
+            ledgerSequence: { type: 'integer' },
+            transactionHash: { type: 'string' },
+            eventHash: { type: 'string' },
+            confirmedAt: { type: 'string', format: 'date-time', nullable: true },
+          },
+        },
+      },
+      generatedAt: { type: 'string', format: 'date-time' },
+    },
+  },
   // ─── Errors & envelopes ─────────────────────────────────────────────────────
   ErrorResponse: {
     type: 'object',
