@@ -7,6 +7,7 @@ import {
   resolveFlaggedEscrow,
   retryExpiredEscrow,
 } from '../controllers/escrowController';
+import { getEscrowLedger } from '../controllers/adminEscrowController';
 import { UserRole } from '../interfaces/IUser';
 
 /** Admin escrow review/resolution. Mounted at /api/v1/admin/escrows by the root router. */
@@ -131,5 +132,52 @@ router.patch('/:id/resolve', resolveFlaggedEscrow);
  *         description: Escrow is not expired
  */
 router.post('/:id/expired/retry', retryExpiredEscrow);
+
+/**
+ * @openapi
+ * /v1/admin/escrows/{id}/ledger:
+ *   get:
+ *     tags: [Admin]
+ *     summary: On-chain transactions and events of one escrow
+ *     description: >
+ *       Admin-only. Every on-chain event correlated with the escrow (from the event
+ *       correlation layer and EventLog), oldest ledger first, with ledger sequence,
+ *       transaction hash, event type, confirmation count and timestamps, plus the
+ *       escrow's own fund/release/refund transactions. Paginated over events.
+ *       Each access is audit-logged.
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema: { type: string }
+ *       - in: query
+ *         name: page
+ *         schema: { type: integer, default: 1 }
+ *       - in: query
+ *         name: limit
+ *         schema: { type: integer, default: 20, maximum: 100 }
+ *     responses:
+ *       200:
+ *         description: The escrow's ledger, possibly with no events yet
+ *       400:
+ *         description: Invalid escrow id or pagination parameters
+ *       403:
+ *         description: Caller is not an admin
+ *       404:
+ *         description: Escrow not found
+ */
+router.get(
+  '/:id/ledger',
+  buildQueryOptions({
+    sortableFields: ['ledgerSequence'],
+    filterableFields: {},
+    defaultSort: { ledgerSequence: 1 },
+    defaultLimit: 20,
+    maxLimit: 100,
+  }),
+  getEscrowLedger,
+);
 
 export default router;
