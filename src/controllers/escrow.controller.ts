@@ -1,6 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import httpStatus from 'http-status-codes';
 import { escrowService } from '../services/escrow.service';
+import { contractIdValidationService } from '../services/contractIdValidationService';
 import { syncEscrowFundedEvents } from '../indexer/escrowHandlers';
 import { AppError } from '../utils/AppError';
 import { sendSuccess } from '../utils/responseWrapper';
@@ -51,8 +52,13 @@ export class EscrowController {
           `contract=${contractId} tx=${transactionHash}`,
       );
 
+      // A contract id submitted through the API must exist on this server's network, so an id
+      // from another network (e.g. testnet on mainnet) is refused before the escrow is created.
+      const verifiedContractId =
+        await contractIdValidationService.assertOnConfiguredNetwork(contractId);
+
       const escrow = await escrowService.recordEscrowFunded({
-        contractId,
+        contractId: verifiedContractId,
         deliveryId,
         amount,
         asset,
