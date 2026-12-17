@@ -7,6 +7,10 @@ import {
   resolveFlaggedEscrow,
   retryExpiredEscrow,
 } from '../controllers/escrowController';
+import {
+  listReconciliationOutcomes,
+  runReconciliation,
+} from '../controllers/escrowReconciliationController';
 import { UserRole } from '../interfaces/IUser';
 
 /** Admin escrow review/resolution. Mounted at /api/v1/admin/escrows by the root router. */
@@ -56,6 +60,74 @@ router.get(
   }),
   listFlaggedEscrows,
 );
+
+/**
+ * @openapi
+ * /v1/admin/escrows/reconciliation:
+ *   get:
+ *     tags: [Admin]
+ *     summary: List escrow reconciliation outcomes
+ *     description: >
+ *       Admin-only. Paginated audit-log view of reconciliation outcomes
+ *       (`repaired`, `mismatch`, `error`), newest first.
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: query
+ *         name: outcome
+ *         schema:
+ *           type: string
+ *           enum: [repaired, mismatch, error]
+ *       - in: query
+ *         name: escrowId
+ *         schema: { type: string }
+ *       - in: query
+ *         name: page
+ *         schema: { type: integer, default: 1 }
+ *       - in: query
+ *         name: limit
+ *         schema: { type: integer, default: 20, maximum: 100 }
+ *     responses:
+ *       200:
+ *         description: Paginated reconciliation outcomes
+ *       400:
+ *         description: Invalid query parameters
+ *       403:
+ *         description: Caller is not an admin
+ */
+router.get('/reconciliation', listReconciliationOutcomes);
+
+/**
+ * @openapi
+ * /v1/admin/escrows/reconciliation/run:
+ *   post:
+ *     tags: [Admin]
+ *     summary: Run escrow reconciliation on demand
+ *     description: >
+ *       Admin-only. Reconciles a single escrow when `escrowId` is supplied,
+ *       otherwise sweeps all active contract-backed escrows.
+ *     security:
+ *       - bearerAuth: []
+ *     requestBody:
+ *       required: false
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             properties:
+ *               escrowId:
+ *                 type: string
+ *     responses:
+ *       200:
+ *         description: Reconciliation result or batch report
+ *       400:
+ *         description: Invalid request body
+ *       403:
+ *         description: Caller is not an admin
+ *       404:
+ *         description: Escrow not found
+ */
+router.post('/reconciliation/run', runReconciliation);
 
 /**
  * @openapi

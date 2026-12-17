@@ -84,6 +84,12 @@ function makeEvent(params: {
   topic: string;
   entityId: string;
 }): StellarRpc.Api.EventResponse {
+  const payloadByTopic: Record<string, Record<string, unknown>> = {
+    delivery_created: { delivery_id: params.entityId, contract_id: CONTRACT_ID },
+    escrow_funded: { amount: 100n, asset: 'XLM', funded_by: 'GFUNDER123' },
+    dispute_opened: { delivery_id: 'DLV-CORR-1', reason: 'Damaged parcel' },
+    reputation_increased: { points: 10 },
+  };
   return {
     id: params.id,
     type: 'contract',
@@ -92,7 +98,7 @@ function makeEvent(params: {
     contractId: CONTRACT_ID,
     txHash: params.txHash,
     topic: [xdr.ScVal.scvSymbol(params.topic), nativeToScVal(params.entityId, { type: 'string' })],
-    value: nativeToScVal({ id: params.entityId }),
+    value: nativeToScVal(payloadByTopic[params.topic] ?? { id: params.entityId }),
     inSuccessfulContractCall: true,
     pagingToken: params.id,
   } as unknown as StellarRpc.Api.EventResponse;

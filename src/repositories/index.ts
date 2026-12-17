@@ -25,3 +25,6 @@ export { ChatMessageRepository, chatMessageRepository } from './ChatMessageRepos
 
 export { DeliveryEventRepository, deliveryEventRepository } from './DeliveryEventRepository';
 export type { AppendDeliveryEventInput } from './DeliveryEventRepository';
+
+export { AuditLogRepository, auditLogRepository } from './AuditLogRepository';
+export type { AuditLogQueryFilter, RecordAuditLogInput } from './AuditLogRepository';

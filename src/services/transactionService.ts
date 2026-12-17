@@ -1,5 +1,14 @@
 import { assertLockContractAsset } from './currencyService';
-import { Account, Transaction } from '@stellar/stellar-sdk';
+import {
+  Account,
+  Asset,
+  Keypair,
+  Memo,
+  Operation,
+  StrKey,
+  Transaction,
+  TransactionBuilder,
+} from '@stellar/stellar-sdk';
 import { StatusCodes } from 'http-status-codes';
 import CircuitBreaker from 'opossum';
 import { stellarConfig } from '../config/stellar';
@@ -12,7 +21,7 @@ import env from '../config/env';
 import { createCircuitBreaker, fireWithBreaker } from '../utils/circuitBreaker';
 import type { ISorobanRpcClient } from './providers/sorobanRpcClient';
 import { defaultSorobanRpcClient } from './providers/adapters';
-import { EscrowTransactionBuilder } from './escrowTransactionBuilder';
+import { EscrowTransactionBuilder as RpcEscrowTransactionBuilder } from './escrowTransactionBuilder';
 
 /** Input accepted by {@link TransactionService.buildEscrowLockXdr}. */
 export interface EscrowLockXdrInput {
@@ -74,7 +83,7 @@ const NON_LOCKABLE_STATUSES: ReadonlySet<DeliveryStatus> = new Set([
 export class TransactionService {
   private readonly client: ISorobanRpcClient;
   private readonly breaker: CircuitBreaker<[() => Promise<unknown>], unknown>;
-  private readonly builder: EscrowTransactionBuilder;
+  private readonly builder: RpcEscrowTransactionBuilder;
 
   constructor(client: ISorobanRpcClient = defaultSorobanRpcClient) {
     this.client = client;
@@ -92,7 +101,7 @@ export class TransactionService {
       timeoutMs: env.CB_SOROBAN_TIMEOUT_MS,
     });
 
-    this.builder = new EscrowTransactionBuilder({
+    this.builder = new RpcEscrowTransactionBuilder({
       loadAccount: (address: string): Promise<Account> => this.loadAccount(address),
       prepare: (transaction: Transaction): Promise<Transaction> => this.prepare(transaction),
     });
@@ -123,6 +132,7 @@ export class TransactionService {
       amount,
     });
     const { transaction: prepared, stroops } = envelope;
+    const estimatedFee = prepared.fee;
 
     logger.info(
       `[TransactionService] Escrow-lock XDR built — delivery=${String(delivery._id)} ` +

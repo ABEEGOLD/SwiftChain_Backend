@@ -9,6 +9,10 @@ import {
   TypedServer,
 } from './sockets/connectionHandler';
 import { startEscrowMonitorJob, stopEscrowMonitorJob } from './jobs/escrowMonitor';
+import {
+  startEscrowReconciliationJob,
+  stopEscrowReconciliationJob,
+} from './jobs/escrowReconciliationJob';
 import { startWebhookRetryJob, stopWebhookRetryJob } from './jobs/webhookRetryJob';
 import { startAutoAssignmentJob, stopAutoAssignmentJob } from './jobs/autoAssignmentJob';
 import { startDriverRatingJob, stopDriverRatingJob } from './jobs/driverRatingJob';
@@ -50,6 +54,7 @@ httpServer.listen(PORT, () => {
 
 if (env.NODE_ENV !== 'test') {
   startEscrowMonitorJob();
+  startEscrowReconciliationJob();
   startWebhookRetryJob();
   startAutoAssignmentJob();
   startDriverRatingJob();
@@ -64,6 +69,7 @@ const gracefulShutdown = (): void => {
   stopContractAbiMonitor();
   stopEventLogRetryJob();
   stopEscrowMonitorJob();
+  stopEscrowReconciliationJob();
   stopWebhookRetryJob();
   stopAutoAssignmentJob();
   stopDriverRatingJob();
