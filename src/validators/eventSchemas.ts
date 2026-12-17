@@ -235,11 +235,17 @@ function extractSorobanEventPayload(
     const topicVal = event.topic?.[index];
     return topicVal ? (scValToNative(topicVal) as unknown) : undefined;
   };
+  const decodeTopicStringAt = (index: number): string | undefined => {
+    const value = decodeTopicAt(index);
+    if (typeof value === 'string' && value.trim().length > 0) return value.trim();
+    if (typeof value === 'number' || typeof value === 'bigint') return String(value);
+    return undefined;
+  };
 
   if (eventType === 'escrow') {
     if (topic === 'escrow_funded') {
       return {
-        deliveryId: decodeTopicAt(1) ?? data.delivery_id ?? data.deliveryId,
+        deliveryId: decodeTopicStringAt(1) ?? data.delivery_id ?? data.deliveryId,
         amount: data.amount,
         asset: data.asset,
         assetIssuer: data.asset_issuer ?? data.assetIssuer,
@@ -249,7 +255,7 @@ function extractSorobanEventPayload(
 
     if (topic === 'escrow_released' || topic === 'escrow_refunded') {
       return {
-        escrowId: decodeTopicAt(1) ?? data.escrow_id ?? data.escrowId,
+        escrowId: decodeTopicStringAt(1) ?? data.escrow_id ?? data.escrowId,
         amount: data.amount,
         asset: data.asset,
         recipient: data.recipient,
@@ -262,7 +268,7 @@ function extractSorobanEventPayload(
 
   if (eventType === 'delivery') {
     return {
-      delivery_id: data.delivery_id ?? decodeTopicAt(1),
+      delivery_id: data.delivery_id ?? decodeTopicStringAt(1),
       contract_id: data.contract_id,
       status: data.status,
     };
@@ -271,8 +277,8 @@ function extractSorobanEventPayload(
   if (eventType === 'dispute') {
     if (topic === 'dispute_opened') {
       return {
-        disputeId: decodeTopicAt(1) ?? data.dispute_id ?? data.disputeId,
-        deliveryId: decodeTopicAt(2) ?? data.delivery_id ?? data.deliveryId,
+        disputeId: decodeTopicStringAt(1) ?? data.dispute_id ?? data.disputeId,
+        deliveryId: decodeTopicStringAt(2) ?? data.delivery_id ?? data.deliveryId,
         openedBy: data.opened_by ?? data.openedBy,
         reason: data.reason,
         ledgerSequence: event.ledger,
@@ -281,7 +287,7 @@ function extractSorobanEventPayload(
 
     if (topic === 'dispute_resolved') {
       return {
-        disputeId: decodeTopicAt(1) ?? data.dispute_id ?? data.disputeId,
+        disputeId: decodeTopicStringAt(1) ?? data.dispute_id ?? data.disputeId,
         resolution: data.resolution,
         ledgerSequence: event.ledger,
       };
@@ -290,7 +296,8 @@ function extractSorobanEventPayload(
 
   if (eventType === 'reputation') {
     return {
-      driverAddress: decodeTopicAt(1) ?? data.driver_address ?? data.driverAddress,
+      driverAddress:
+        decodeTopicStringAt(1) ?? data.driver_address ?? data.driverAddress ?? data.driver_id,
       points: data.points,
       ledgerSequence: event.ledger,
     };

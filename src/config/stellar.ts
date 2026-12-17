@@ -41,6 +41,16 @@ export interface StellarConfig {
   sorobanStateCacheTtlMs: number;
   /** Validity window, in seconds, of generated unsigned transactions. */
   transactionTimeoutSeconds: number;
+  /** Initial fee ceiling (stroops) for Soroban transaction estimates. */
+  sorobanFeeMaxStroops: number;
+  /** Safety multiplier applied to estimated Soroban fees. */
+  sorobanFeeSafetyMultiplier: number;
+  /** Per-operation fee multipliers applied before the safety buffer. */
+  sorobanFeeMultipliers: {
+    escrowLock: number;
+    contractCall: number;
+    contractRead: number;
+  };
   /** The first ledger of the configured Stellar network (1 for all public networks). */
   initialLedger: number;
 }
@@ -137,6 +147,13 @@ function resolveStellarConfig(): StellarConfig {
     baseFee: String(env.STELLAR_BASE_FEE),
     sorobanStateCacheTtlMs: env.SOROBAN_STATE_CACHE_TTL_MS,
     transactionTimeoutSeconds: env.STELLAR_TRANSACTION_TIMEOUT_SECONDS,
+    sorobanFeeMaxStroops: env.SOROBAN_FEE_MAX_STROOPS,
+    sorobanFeeSafetyMultiplier: env.SOROBAN_FEE_SAFETY_MULTIPLIER,
+    sorobanFeeMultipliers: {
+      escrowLock: env.SOROBAN_FEE_ESCROW_LOCK_MULTIPLIER,
+      contractCall: env.SOROBAN_FEE_CONTRACT_CALL_MULTIPLIER,
+      contractRead: env.SOROBAN_FEE_CONTRACT_READ_MULTIPLIER,
+    },
     // All public Stellar networks start at ledger 1.
     initialLedger: 1,
   };

@@ -1,6 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import httpStatus from 'http-status-codes';
 import { escrowService } from '../services/escrow.service';
+import { attestationService } from '../services/attestationService';
 import { syncEscrowFundedEvents } from '../indexer/escrowHandlers';
 import { AppError } from '../utils/AppError';
 import { sendSuccess } from '../utils/responseWrapper';
@@ -28,6 +29,30 @@ export class EscrowController {
     try {
       const escrow = await escrowService.getByContractId(req.params.contractId);
       sendSuccess(res, escrow, 'Escrow retrieved successfully', httpStatus.OK);
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
+   * Return a signed, tamper-evident snapshot of the escrow's persisted status.
+   *
+   * The response is the canonical attestation envelope
+   * `{ payload, digest, signature, algorithm, publicKeyFingerprint }`; callers
+   * can verify it independently with the exported verification helper or by
+   * recomputing the documented canonical digest.
+   *
+   * @route GET /api/v1/escrow/:id/attestation
+   */
+  async getAttestation(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const attestation = await attestationService.getEscrowStatusAttestation(req.params.id);
+      sendSuccess(
+        res,
+        attestation,
+        'Escrow status attestation generated successfully',
+        httpStatus.OK,
+      );
     } catch (error) {
       next(error);
     }

@@ -10,6 +10,7 @@ export interface IEventLog extends Document {
   /** Content-addressed SHA-256 hash over (contractId, topic, payload) + ledgerContext (#336). */
   eventHash?: string | null;
   eventData?: Record<string, unknown>;
+  indexedAt?: Date;
   processedAt: Date | null;
   status: 'pending' | 'processed' | 'failed';
   errorMessage?: string | null;
@@ -42,6 +43,7 @@ export interface IEventLogModel extends mongoose.Model<IEventLog> {
     checkpointLedger: number,
   ) => Promise<IEventLog>;
   eventExists(transactionHash: string, eventType: string): Promise<boolean>;
+  markAsProcessed(transactionHash: string, eventType: string): Promise<IEventLog | null>;
   findByEventHash(eventHash: string): Promise<IEventLog | null>;
   recordOrReplay(data: Partial<IEventLog>): Promise<{ event: IEventLog; replayed: boolean }>;
 }
@@ -79,29 +81,46 @@ const EventLogSchema = new Schema<IEventLog, IEventLogModel>(
     },
     eventData: {
       type: Schema.Types.Mixed,
-      default: null,
+      default: {},
+    },
+    indexedAt: {
+      type: Date,
+      required: false,
     },
     processedAt: {
       type: Date,
       default: null,
     },
-    transactionHash: { type: String, required: true, trim: true },
-    ledgerSequence: { type: Number, required: true },
-    contractId: { type: String, required: false },
-    eventData: { type: mongoose.Schema.Types.Mixed, required: true, default: {} },
-    indexedAt: { type: Date, required: false },
-    processedAt: { type: Date, required: true, default: null },
     status: {
       type: String,
       required: true,
       enum: ['pending', 'processed', 'failed'],
       default: 'pending',
+      index: true,
     },
-    errorMessage: { type: String, required: false, default: null },
-    retries: { type: Number, required: true, default: 0 },
-    lastError: { type: String, required: false, default: null },
-    nextRetryAt: { type: Date, required: false, default: null },
-    deadLetteredAt: { type: Date, required: false, default: null },
+    errorMessage: {
+      type: String,
+      trim: true,
+      default: null,
+    },
+    retries: {
+      type: Number,
+      default: 0,
+      min: [0, 'Retries cannot be negative'],
+    },
+    lastError: {
+      type: String,
+      trim: true,
+      default: null,
+    },
+    nextRetryAt: {
+      type: Date,
+      default: null,
+    },
+    deadLetteredAt: {
+      type: Date,
+      default: null,
+    },
   },
   { timestamps: true, versionKey: false },
 );
@@ -122,6 +141,9 @@ EventLogSchema.index({ status: 1, nextRetryAt: 1 });
 EventLogSchema.index({ ledgerSequence: 1, eventType: 1 });
 
 EventLogSchema.pre<IEventLog>('save', function (next) {
+  if (this.status === 'processed' && !this.processedAt) {
+    this.processedAt = new Date();
+  }
   this.updatedAt = new Date();
   next();
 });
@@ -133,14 +155,14 @@ EventLogSchema.static(
     events: RecordBatchInput,
     checkpointLedger: number,
   ): Promise<RecordBatchResult> {
-    const mongooseDocEvents = events.map((event) =>
-      event instanceof mongoose.Document ? (event as IEventLog) : (event as IEventLog),
-    );
     const session = await startTrackedSession();
     const inserted: IEventLog[] = [];
     try {
-      for (const event of mongooseDocEvents) {
-        const createdDocs = await this.create([event], { session });
+      for (const event of events) {
+        const createdDocs = await this.create(
+          [event instanceof mongoose.Document ? event.toObject() : event],
+          { session },
+        );
         inserted.push(createdDocs[0].toObject() as IEventLog);
       }
       await this.db.collection('indexer_statuses').updateOne(
@@ -174,7 +196,7 @@ EventLogSchema.static(
     >,
     checkpointLedger: number,
   ): Promise<IEventLog> {
-    const created = await this.create(event as IEventLog);
+    const created = await this.create(event);
     await this.db.collection('indexer_statuses').updateOne(
       { network: 'main' },
       {
@@ -194,15 +216,32 @@ EventLogSchema.static(
     transactionHash: string,
     eventType: string,
   ): Promise<boolean> {
-    const count = await this.countDocuments({ transactionHash, eventType });
-    return count > 0;
+    return (await this.countDocuments({ transactionHash, eventType })) > 0;
+  },
+);
+
+EventLogSchema.static(
+  'markAsProcessed',
+  async function markAsProcessed(
+    this: IEventLogModel,
+    transactionHash: string,
+    eventType: string,
+  ): Promise<IEventLog | null> {
+    return this.findOneAndUpdate(
+      { transactionHash, eventType },
+      { status: 'processed', processedAt: new Date() },
+      { new: true },
+    );
   },
 );
 
 // Static method to look up an event by its content-addressed eventHash (#336)
 EventLogSchema.static(
   'findByEventHash',
-  async function (this: IEventLogModel, eventHash: string): Promise<IEventLog | null> {
+  async function findByEventHash(
+    this: IEventLogModel,
+    eventHash: string,
+  ): Promise<IEventLog | null> {
     return this.findOne({ eventHash });
   },
 );
@@ -210,7 +249,7 @@ EventLogSchema.static(
 // Idempotent insert: returns the existing record on duplicate eventHash or legacy key collision (#336)
 EventLogSchema.static(
   'recordOrReplay',
-  async function (
+  async function recordOrReplay(
     this: IEventLogModel,
     data: Partial<IEventLog>,
   ): Promise<{ event: IEventLog; replayed: boolean }> {
@@ -257,5 +296,4 @@ EventLogSchema.static(
 
 const EventLog = mongoose.model<IEventLog, IEventLogModel>('EventLog', EventLogSchema);
 
-const EventLog = mongoose.model<IEventLog, IEventLogModel>('EventLog', EventLogSchema);
 export default EventLog;

@@ -34,6 +34,21 @@ export class EscrowRepository extends BaseRepository<IEscrow> {
     return this.findOne({ contractId }, options);
   }
 
+  /**
+   * Look up an escrow by either its MongoDB ObjectId or its Soroban contract
+   * id. Returns `null` for malformed identifiers rather than throwing.
+   */
+  async findByIdOrContractId(
+    identifier: string,
+    options?: ReadOptions<IEscrow>,
+  ): Promise<IEscrow | null> {
+    const value = identifier.trim();
+    if (!value) return null;
+    if (this.isValidId(value)) return this.findById(value, options);
+    if (value.startsWith('C')) return this.findByContractId(value, options);
+    return null;
+  }
+
   /** All escrows currently in a given lifecycle state. */
   async findByStatus(status: EscrowStatus, options?: ReadOptions<IEscrow>): Promise<IEscrow[]> {
     return this.find({ status }, options);

@@ -163,11 +163,23 @@ interface EnvConfig {
   SOROBAN_ESCROW_REFUND_FUNCTION: string;
   STELLAR_BASE_FEE: number;
   STELLAR_TRANSACTION_TIMEOUT_SECONDS: number;
+  SOROBAN_FEE_SAFETY_MULTIPLIER: number;
+  SOROBAN_FEE_MAX_STROOPS: number;
+  SOROBAN_FEE_ESCROW_LOCK_MULTIPLIER: number;
+  SOROBAN_FEE_CONTRACT_CALL_MULTIPLIER: number;
+  SOROBAN_FEE_CONTRACT_READ_MULTIPLIER: number;
+  SOROBAN_STATE_CACHE_TTL_MS: number;
   /**
    * Secret seed (`S...`) of the account that signs admin contract deploy/init
    * transactions. Optional; those endpoints return 503 without it.
    */
   ADMIN_CONTRACT_DEPLOYER_SECRET?: string;
+  /**
+   * Ed25519 signing key for escrow status attestations (`S...` Stellar secret
+   * seed or 64-character hex seed). Optional; attestation endpoints return
+   * 503 when blank.
+   */
+  ESCROW_ATTESTATION_SECRET_KEY?: string;
 
   // ── Escrow indexer ────────────────────────────────────────────
   /** Contract id the escrow indexer watches. Blank disables indexer jobs. */
@@ -475,7 +487,14 @@ const envSchema = z.object({
   SOROBAN_ESCROW_REFUND_FUNCTION: z.string().trim().min(1).default('refund_escrow'),
   STELLAR_BASE_FEE: numeric(z.coerce.number().int().min(1).default(100)),
   STELLAR_TRANSACTION_TIMEOUT_SECONDS: numeric(z.coerce.number().int().min(1).default(300)),
+  SOROBAN_FEE_SAFETY_MULTIPLIER: z.coerce.number().finite().min(1).max(10).default(2),
+  SOROBAN_FEE_MAX_STROOPS: z.coerce.number().int().min(1).max(100_000_000).default(1_000_000),
+  SOROBAN_FEE_ESCROW_LOCK_MULTIPLIER: z.coerce.number().finite().min(1).max(20).default(3),
+  SOROBAN_FEE_CONTRACT_CALL_MULTIPLIER: z.coerce.number().finite().min(1).max(20).default(2),
+  SOROBAN_FEE_CONTRACT_READ_MULTIPLIER: z.coerce.number().finite().min(1).max(20).default(1),
+  SOROBAN_STATE_CACHE_TTL_MS: z.coerce.number().int().min(0).max(300_000).default(5_000),
   ADMIN_CONTRACT_DEPLOYER_SECRET: z.preprocess(blankToUndefined, z.string().trim().optional()),
+  ESCROW_ATTESTATION_SECRET_KEY: z.preprocess(blankToUndefined, z.string().trim().optional()),
 
   // ── Escrow indexer ─────────────────────────────────────────────────────────
   ESCROW_CONTRACT_ID: z.string().trim().default(''),
