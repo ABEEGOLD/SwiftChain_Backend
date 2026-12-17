@@ -134,6 +134,8 @@ interface EnvConfig {
   SHUTDOWN_TIMEOUT_MS: number;
   /** Cron expression driving the escrow monitor job. Default: every 5 minutes */
   ESCROW_MONITOR_CRON: string;
+  /** Cron expression driving the contract-state reconciliation job. Default: every 5 minutes */
+  RECONCILIATION_CRON: string;
   /** Lock TTL (s) after which a still-locked escrow is flagged as expired. Default: 86400 (24h) */
   ESCROW_LOCK_TTL_SECONDS: number;
   /**
@@ -162,7 +164,9 @@ interface EnvConfig {
   /** Escrow contract function invoked to refund funds. Default: refund_escrow */
   SOROBAN_ESCROW_REFUND_FUNCTION: string;
   STELLAR_BASE_FEE: number;
+  SOROBAN_FEE_MAX_STROOPS: number;
   STELLAR_TRANSACTION_TIMEOUT_SECONDS: number;
+  SOROBAN_STATE_CACHE_TTL_MS: number;
   /**
    * Secret seed (`S...`) of the account that signs admin contract deploy/init
    * transactions. Optional; those endpoints return 503 without it.
@@ -453,6 +457,7 @@ const envSchema = z.object({
   // ── Lifecycle / jobs ──────────────────────────────────────────
   SHUTDOWN_TIMEOUT_MS: z.coerce.number().int().min(1000).default(30000),
   ESCROW_MONITOR_CRON: z.string().trim().min(1).default('*/5 * * * *'),
+  RECONCILIATION_CRON: z.string().trim().min(1).default('*/5 * * * *'),
   ESCROW_LOCK_TTL_SECONDS: z.coerce.number().int().min(1).default(86400),
   ESCROW_FUNDING_WINDOW_SECONDS: z.coerce.number().int().min(1).default(86400),
 
@@ -474,7 +479,9 @@ const envSchema = z.object({
   SOROBAN_ESCROW_RELEASE_FUNCTION: z.string().trim().min(1).default('release_escrow'),
   SOROBAN_ESCROW_REFUND_FUNCTION: z.string().trim().min(1).default('refund_escrow'),
   STELLAR_BASE_FEE: numeric(z.coerce.number().int().min(1).default(100)),
+  SOROBAN_FEE_MAX_STROOPS: numeric(z.coerce.number().int().min(1).default(1_000_000)),
   STELLAR_TRANSACTION_TIMEOUT_SECONDS: numeric(z.coerce.number().int().min(1).default(300)),
+  SOROBAN_STATE_CACHE_TTL_MS: z.coerce.number().int().min(0).max(300_000).default(5_000),
   ADMIN_CONTRACT_DEPLOYER_SECRET: z.preprocess(blankToUndefined, z.string().trim().optional()),
 
   // ── Escrow indexer ─────────────────────────────────────────────────────────

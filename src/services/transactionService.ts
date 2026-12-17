@@ -1,5 +1,5 @@
 import { assertLockContractAsset } from './currencyService';
-import { Account, Transaction } from '@stellar/stellar-sdk';
+import { Account, Asset, Keypair, Memo, Operation, StrKey, Transaction, TransactionBuilder } from '@stellar/stellar-sdk';
 import { StatusCodes } from 'http-status-codes';
 import CircuitBreaker from 'opossum';
 import { stellarConfig } from '../config/stellar';
@@ -127,7 +127,7 @@ export class TransactionService {
     logger.info(
       `[TransactionService] Escrow-lock XDR built — delivery=${String(delivery._id)} ` +
         `payer=${input.payerAddress} amount=${amount} stroops=${stroops.toString()} ` +
-        `estimatedFee=${estimatedFee} appliedFee=${prepared.fee}`,
+        `fee=${prepared.fee}`,
     );
 
     return {

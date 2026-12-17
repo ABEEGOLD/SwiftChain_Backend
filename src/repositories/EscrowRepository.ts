@@ -1,5 +1,11 @@
 import { Types } from 'mongoose';
-import Escrow, { EscrowStatus, IEscrow, IEscrowTransaction } from '../models/Escrow';
+import Escrow, {
+  EscrowLockStatus,
+  EscrowStatus,
+  EscrowTransactionType,
+  IEscrow,
+  IEscrowTransaction,
+} from '../models/Escrow';
 import { BaseRepository } from './BaseRepository';
 import { ReadOptions, WriteOptions } from './types';
 
@@ -84,6 +90,101 @@ export class EscrowRepository extends BaseRepository<IEscrow> {
     if (timestampField) set[timestampField] = new Date();
 
     return this.updateOne({ _id: id, status: { $in: expectedFrom } }, { $set: set }, options);
+  }
+
+  /** Look up an escrow by either MongoDB ObjectId or Soroban contractId. */
+  async findByIdOrContractId(
+    escrowId: string,
+    options?: ReadOptions<IEscrow>,
+  ): Promise<IEscrow | null> {
+    if (this.isValidId(escrowId)) {
+      return this.findById(escrowId, options);
+    }
+    return this.findByContractId(escrowId, options);
+  }
+
+  /** Find escrows backed by an on-chain Soroban contractId. */
+  async findWithContractId(
+    statuses?: EscrowStatus[],
+    limit?: number,
+    options?: ReadOptions<IEscrow>,
+  ): Promise<IEscrow[]> {
+    const query: Record<string, unknown> = {
+      contractId: { $exists: true, $nin: [null, ''] },
+    };
+    if (statuses && statuses.length > 0) {
+      query.status = { $in: statuses };
+    }
+    return this.find(query, {
+      sort: { updatedAt: -1 },
+      ...(limit !== undefined ? { limit } : {}),
+      ...options,
+    });
+  }
+
+  /**
+   * Roll back an optimistic escrow transition after a Soroban contract revert,
+   * restoring the target status/lockStatus, clearing the reverted settlement
+   * fields, and removing any phantom transaction entry.
+   */
+  async rollbackOptimisticTransition(
+    id: string,
+    params: {
+      restoreStatus: EscrowStatus;
+      restoreLockStatus: EscrowLockStatus;
+      unsetFields: Array<
+        | 'releasedAt'
+        | 'releaseTransactionHash'
+        | 'refundedAt'
+        | 'refundTransactionHash'
+        | 'lockedAt'
+        | 'lockTransactionHash'
+      >;
+      pullTransactionType?: EscrowTransactionType;
+      revertedTxHash?: string;
+    },
+    options?: WriteOptions,
+  ): Promise<IEscrow | null> {
+    if (!this.isValidId(id)) return null;
+
+    const unset: Record<string, 1> = {};
+    for (const field of params.unsetFields) {
+      unset[field] = 1;
+    }
+
+    const update: Record<string, unknown> = {
+      $set: {
+        status: params.restoreStatus,
+        lockStatus: params.restoreLockStatus,
+      },
+      ...(Object.keys(unset).length > 0 ? { $unset: unset } : {}),
+    };
+
+    if (params.revertedTxHash) {
+      update.$pull = { transactions: { hash: params.revertedTxHash } };
+    } else if (params.pullTransactionType) {
+      update.$pull = { transactions: { type: params.pullTransactionType } };
+    }
+
+    return this.updateById(id, update, options);
+  }
+
+  /**
+   * Sync local escrow status/lockStatus to match confirmed on-chain state
+   * when local records lagged behind chain finality.
+   */
+  async syncFromChainState(
+    id: string,
+    status: EscrowStatus,
+    lockStatus: EscrowLockStatus,
+    options?: WriteOptions,
+  ): Promise<IEscrow | null> {
+    if (!this.isValidId(id)) return null;
+    const set: Record<string, unknown> = { status, lockStatus };
+    if (status === EscrowStatus.LOCKED) set.lockedAt = new Date();
+    if (status === EscrowStatus.RELEASED) set.releasedAt = new Date();
+    if (status === EscrowStatus.REFUNDED) set.refundedAt = new Date();
+    return this.updateById(id, { $set: set }, options);
   }
 }
 

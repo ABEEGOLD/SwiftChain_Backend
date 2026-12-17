@@ -40,6 +40,7 @@ import ChatMessage from '../models/ChatMessage';
 import { IndexerAlert } from '../models/IndexerAlert';
 import { IndexerStatus } from '../models/IndexerStatus';
 import IdempotencyRecord from '../models/IdempotencyRecord';
+import ReconciliationRecord from '../models/ReconciliationRecord';
 
 // ─── Services ──────────────────────────────────────────────────────────────────
 import authService from '../services/authService';
@@ -64,6 +65,7 @@ import * as evidenceService from '../services/evidenceService';
 import { indexerService } from '../services/indexerService';
 import * as monitorService from '../services/monitorService';
 import { idempotencyService } from '../services/idempotency.service';
+import { reconciliationService } from '../services/reconciliationService';
 import { defaultSorobanRpcClient } from '../services/providers/adapters';
 import { getStorageDriver } from '../services/storage.service';
 
@@ -88,6 +90,7 @@ import { circuitBreakerController } from '../controllers/circuitBreakerControlle
 import { indexerController } from '../controllers/indexerController';
 import * as monitorController from '../controllers/monitorController';
 import { stellarController } from '../controllers/stellar.controller';
+import { reconciliationController } from '../controllers/reconciliationController';
 
 import { TOKENS } from './tokens';
 
@@ -123,6 +126,7 @@ export function createDIContainer(): AwilixContainer {
     [TOKENS.indexerAlertModel]: asValue(IndexerAlert),
     [TOKENS.indexerStatusModel]: asValue(IndexerStatus),
     [TOKENS.idempotencyRecordModel]: asValue(IdempotencyRecord),
+    [TOKENS.reconciliationRecordModel]: asValue(ReconciliationRecord),
   });
 
   // ─── Register Services (Singleton) ─────────────────────────────────────
@@ -151,6 +155,7 @@ export function createDIContainer(): AwilixContainer {
     [TOKENS.indexerService]: asValue(indexerService),
     [TOKENS.monitorService]: asValue(monitorService),
     [TOKENS.idempotencyService]: asValue(idempotencyService),
+    [TOKENS.reconciliationService]: asValue(reconciliationService),
 
     // ─── External SDK clients behind provider interfaces (issue #222) ─────
     [TOKENS.routingProvider]: asValue(routingService),
@@ -184,6 +189,7 @@ export function createDIContainer(): AwilixContainer {
     [TOKENS.indexerController]: asValue(indexerController),
     [TOKENS.monitorController]: asValue(monitorController),
     [TOKENS.stellarController]: asValue(stellarController),
+    [TOKENS.reconciliationController]: asValue(reconciliationController),
   });
 
   return container;

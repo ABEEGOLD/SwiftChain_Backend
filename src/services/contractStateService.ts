@@ -142,6 +142,10 @@ export class ContractStateService {
     this.cacheTtlMs = cacheTtlMs;
   }
 
+  public clearCache(): void {
+    this.cache.clear();
+  }
+
   public getEscrowState(key: xdr.LedgerKey): Promise<EscrowContractState> {
     return this.getState(key, 'escrow', escrowStateSchema);
   }

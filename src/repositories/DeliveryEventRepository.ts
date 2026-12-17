@@ -99,6 +99,52 @@ export class DeliveryEventRepository extends BaseRepository<IDeliveryEvent> {
     }
     return this.paginate({ delivery: deliveryId }, page, limit, { sort: { seq: 1 } });
   }
+
+  /**
+   * Remove unconfirmed phantom milestones created during an optimistic transition
+   * that later reverted on-chain, preserving gapless ordering for subsequent events.
+   */
+  async deletePhantomMilestones(
+    deliveryId: Types.ObjectId | string,
+    events: DeliveryMilestone[],
+    revertedTxHash?: string,
+  ): Promise<number> {
+    if (!this.isValidId(String(deliveryId)) || events.length === 0) return 0;
+
+    const filter: Record<string, unknown> = {
+      delivery: new Types.ObjectId(String(deliveryId)),
+      event: { $in: events },
+    };
+    if (revertedTxHash) {
+      filter['payload.transactionHash'] = revertedTxHash;
+    }
+
+    const result = await this.model.deleteMany(filter).exec();
+    return result.deletedCount ?? 0;
+  }
+
+  /**
+   * Inspect recorded milestone history to determine the last valid status
+   * before an optimistic transition occurred.
+   */
+  async findLatestStatusBefore(
+    deliveryId: Types.ObjectId | string,
+    excludedStatuses: DeliveryStatus[],
+  ): Promise<DeliveryStatus | null> {
+    if (!this.isValidId(String(deliveryId))) return null;
+
+    const latest = await this.model
+      .findOne({
+        delivery: new Types.ObjectId(String(deliveryId)),
+        toStatus: { $nin: excludedStatuses },
+      })
+      .sort({ seq: -1 })
+      .select('toStatus')
+      .lean()
+      .exec();
+
+    return latest?.toStatus ?? null;
+  }
 }
 
 export const deliveryEventRepository = new DeliveryEventRepository();
