@@ -43,6 +43,10 @@ import AppError from '../utils/AppError';
 import env from '../config/env';
 import { isEnabled } from '../config/flags';
 import logger from '../config/logger';
+import type {
+  EscrowVerificationProof,
+  EscrowVerificationResponse,
+} from '../interfaces/escrowVerification';
 
 // ─── DTOs ──────────────────────────────────────────────────────────────────────
 
@@ -94,6 +98,10 @@ const STATUS_EVENTS: Partial<Record<DeliveryStatus, WebhookEvent>> = {
   [DeliveryStatus.COMPLETED]: WebhookEvent.DELIVERY_COMPLETED,
   [DeliveryStatus.CANCELLED]: WebhookEvent.DELIVERY_CANCELLED,
 };
+
+function isDuplicateKeyError(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && 'code' in error && error.code === 11000;
+}
 
 // ─── Service ───────────────────────────────────────────────────────────────────
 
@@ -255,6 +263,66 @@ export class WebhookService {
 
   // ── Dispatch ────────────────────────────────────────────────────────────
 
+  /** Dispatch a confirmed escrow event through the existing signed/retryable path. */
+  async dispatchEscrowEvent(
+    delivery: IDelivery,
+    escrowId: string,
+    status: 'locked' | 'released',
+    proof: EscrowVerificationProof,
+    stale: boolean,
+    verification?: EscrowVerificationResponse,
+  ): Promise<void> {
+    const event = status === 'locked' ? WebhookEvent.ESCROW_VERIFIED : WebhookEvent.ESCROW_RELEASED;
+    const merchantId = delivery.sender ?? delivery.userId;
+    if (!merchantId || !Types.ObjectId.isValid(String(merchantId))) {
+      logger.debug(
+        `[WebhookService] Delivery ${String(
+          delivery._id,
+        )} has no identifiable merchant; skipping escrow event`,
+      );
+      return;
+    }
+
+    try {
+      const subscriptions = await WebhookSubscription.find({
+        merchantId,
+        isActive: true,
+        events: event,
+      }).select('+secret');
+
+      if (subscriptions.length === 0) return;
+
+      const payload: Record<string, unknown> = {
+        event,
+        schemaVersion: DEFAULT_WEBHOOK_SCHEMA_VERSION,
+        timestamp: new Date().toISOString(),
+        data: {
+          deliveryId: String(delivery._id),
+          escrowId,
+          status,
+          proof,
+          stale,
+          ...(verification ? { verification } : {}),
+        },
+      };
+
+      await Promise.all(
+        subscriptions.map((webhook) => {
+          const transactionIdentity = proof.transactionHash ?? String(proof.ledger ?? 'unknown');
+          const idempotencyKey = `${String(
+            webhook._id,
+          )}:${event}:${escrowId}:${transactionIdentity}`;
+          return this.createAndSendAttempt(webhook, event, delivery, payload, idempotencyKey);
+        }),
+      );
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error';
+      logger.error(
+        `[WebhookService] Escrow dispatch failed for delivery=${String(delivery._id)}: ${message}`,
+      );
+    }
+  }
+
   /**
    * Notify every active webhook a merchant has registered for this delivery's
    * new status. Never throws — a merchant's unreachable server must not roll
@@ -308,15 +376,28 @@ export class WebhookService {
     event: WebhookEvent,
     delivery: IDelivery,
     payload: Record<string, unknown>,
+    idempotencyKey?: string,
   ): Promise<void> {
-    const attempt = await WebhookDeliveryAttempt.create({
-      webhook: webhook._id,
-      merchantId: webhook.merchantId,
-      event,
-      delivery: delivery._id,
-      payload,
-      maxAttempts: env.WEBHOOK_MAX_RETRIES,
-    });
+    if (idempotencyKey && (await WebhookDeliveryAttempt.exists({ idempotencyKey }))) return;
+
+    let attempt: IWebhookDeliveryAttempt;
+    try {
+      attempt = await WebhookDeliveryAttempt.create({
+        webhook: webhook._id,
+        merchantId: webhook.merchantId,
+        event,
+        delivery: delivery._id,
+        payload,
+        maxAttempts: env.WEBHOOK_MAX_RETRIES,
+        ...(idempotencyKey ? { idempotencyKey } : {}),
+      });
+    } catch (error) {
+      if (idempotencyKey && isDuplicateKeyError(error)) {
+        logger.debug(`[WebhookService] Duplicate escrow event skipped key=${idempotencyKey}`);
+        return;
+      }
+      throw error;
+    }
 
     await this.sendAttempt(attempt, webhook);
   }

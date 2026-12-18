@@ -5,6 +5,7 @@ import Escrow, { EscrowStatus, IEscrow } from '../../../src/models/Escrow';
 import { IndexerStatus } from '../../../src/models/IndexerStatus';
 import { stellarConfig } from '../../../src/config/stellar';
 import { EscrowVerificationService } from '../../../src/services/escrowVerificationService';
+import { webhookService } from '../../../src/services/webhookService';
 import type { rpc as StellarRpc } from '@stellar/stellar-sdk';
 
 describe('EscrowVerificationService', () => {
@@ -82,6 +83,7 @@ describe('EscrowVerificationService', () => {
   });
 
   it('marks a lagging RPC proof stale and withholds its attestation', async () => {
+    const dispatch = jest.spyOn(webhookService, 'dispatchEscrowEvent').mockResolvedValue(undefined);
     const response = await service.getByEscrowId(escrow.id, {
       id: requesterId,
       role: 'user',
@@ -90,9 +92,11 @@ describe('EscrowVerificationService', () => {
     expect(response.stale).toBe(true);
     expect(response.attestation).toBeNull();
     expect(response.proof.ledger).toBe(105);
+    expect(dispatch).not.toHaveBeenCalled();
   });
 
   it('clears stale after RPC catches up and signs the canonical DTO', async () => {
+    const dispatch = jest.spyOn(webhookService, 'dispatchEscrowEvent').mockResolvedValue(undefined);
     latestLedger.mockResolvedValue({
       id: 'test-ledger',
       sequence: 121,
@@ -117,6 +121,14 @@ describe('EscrowVerificationService', () => {
     );
     expect(Object.keys(response).sort()).toEqual(
       ['attestation', 'balances', 'proof', 'stale', 'status', 'timestamps', 'version'].sort(),
+    );
+    expect(dispatch).toHaveBeenCalledWith(
+      expect.any(Object),
+      String(escrow._id),
+      'locked',
+      response.proof,
+      false,
+      response,
     );
   });
 

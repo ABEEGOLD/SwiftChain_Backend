@@ -19,6 +19,7 @@ import { defaultSorobanRpcClient } from './providers/adapters';
 import { stellarConfig } from '../config/stellar';
 import env from '../config/env';
 import AppError from '../utils/AppError';
+import { webhookService, WebhookService } from './webhookService';
 
 export interface EscrowVerificationRequester {
   id: string;
@@ -43,6 +44,7 @@ export class EscrowVerificationService {
     > = defaultSorobanRpcClient,
     private readonly signingSecret: string = env.ESCROW_VERIFICATION_SIGNING_SECRET,
     private readonly now: () => Date = (): Date => new Date(),
+    private readonly webhooks: WebhookService = webhookService,
   ) {}
 
   async getByEscrowId(
@@ -130,7 +132,22 @@ export class EscrowVerificationService {
       );
     }
 
-    return this.serializeAtLedger(escrow, latestLedger);
+    const response = await this.serializeAtLedger(escrow, latestLedger);
+    if (
+      !response.stale &&
+      response.proof.transactionHash &&
+      (response.status === EscrowStatus.LOCKED || response.status === EscrowStatus.RELEASED)
+    ) {
+      await this.webhooks.dispatchEscrowEvent(
+        delivery,
+        String(escrow._id),
+        response.status === EscrowStatus.LOCKED ? 'locked' : 'released',
+        response.proof,
+        response.stale,
+        response,
+      );
+    }
+    return response;
   }
 
   private async assertAccess(

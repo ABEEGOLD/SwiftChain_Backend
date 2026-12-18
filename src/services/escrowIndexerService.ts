@@ -1,188 +1,102 @@
 /**
- * EscrowIndexerService
- *
- * Service layer for escrow resolution (release/refund) indexing.
- * Handles database updates for escrow_released and escrow_refunded events.
- *
- * All DB operations live here — handlers stay thin.
- * All operations are idempotent: safe to call multiple times for the same event.
+ * Service layer for escrow lifecycle events confirmed by the Soroban indexer.
+ * Database transitions are atomic and idempotent; notification consumers are
+ * isolated so downstream outages cannot roll back indexed state.
  */
 
-import { Types } from 'mongoose';
-import Escrow, { IEscrow, EscrowStatus } from '../models/Escrow';
-import { EscrowResolvedEvent, TERMINAL_STATUSES } from '../indexer/types/escrowEvents';
+import { EscrowStatus } from '../models/Escrow';
+import type { IEscrow, IEscrowTransaction } from '../models/Escrow';
+import { escrowService } from './escrow.service';
+import type { EscrowFundedInput, EscrowService } from './escrow.service';
+import { EscrowResolvedEvent } from '../indexer/types/escrowEvents';
+import { escrowRepository, EscrowRepository } from '../repositories/EscrowRepository';
+import { escrowLifecycleService, EscrowLifecycleService } from './escrowLifecycleService';
 import logger from '../config/logger';
 
-export interface EscrowReleaseInput {
-  escrowId: string;
-  transactionHash: string;
-  ledger: number;
-  timestamp: number;
-}
-
-export interface EscrowRefundInput {
-  escrowId: string;
-  transactionHash: string;
-  ledger: number;
-  timestamp: number;
-}
+const TERMINAL_ESCROW_STATUSES = [EscrowStatus.RELEASED, EscrowStatus.REFUNDED];
 
 export class EscrowIndexerService {
-  /**
-   * Handles an escrow_released event from the Soroban indexer.
-   * Updates escrow status to 'released' and records the settlement transaction.
-   *
-   * Idempotent: replaying the same transaction hash is a no-op so the indexer
-   * can safely re-process a ledger range without producing duplicate updates.
-   *
-   * @param event - The typed escrow_released event
-   * @throws Error if database operation fails (not caught; caller handles)
-   */
-  async handleEscrowReleased(event: EscrowResolvedEvent): Promise<void> {
-    const { escrowId, transactionHash, ledger, timestamp } = event;
+  constructor(
+    private readonly escrows: EscrowRepository = escrowRepository,
+    private readonly escrowRecorder: EscrowService = escrowService,
+    private readonly lifecycle: EscrowLifecycleService = escrowLifecycleService,
+  ) {}
 
-    // Check for idempotency: if this transaction hash is already recorded, skip
-    const existing = await Escrow.findOne({
-      $or: [
-        { _id: Types.ObjectId.isValid(escrowId) ? escrowId : undefined },
-        { contractId: escrowId },
-      ].filter((q) => q !== undefined),
-      'transactions.hash': transactionHash,
-    });
-
-    if (existing) {
+  /** Persist an indexed lock and fan out its proof when the transaction is new. */
+  async handleEscrowFunded(input: EscrowFundedInput, latestLedger: number): Promise<IEscrow> {
+    const replay = await this.escrows.findByTransactionHash(
+      input.contractId,
+      input.transactionHash,
+    );
+    if (replay) {
       logger.info(
-        `[EscrowIndexerService] Skipping already-processed escrow_released txHash=${transactionHash}`,
+        `[EscrowIndexerService] Skipping already-processed escrow_funded txHash=${input.transactionHash}`,
       );
-      return;
+      return replay;
     }
 
-    // Update only if not already in a terminal status (released or refunded)
-    const updated = await Escrow.findOneAndUpdate(
-      {
-        $or: [
-          { _id: Types.ObjectId.isValid(escrowId) ? new Types.ObjectId(escrowId) : undefined },
-          { contractId: escrowId },
-        ].filter((q) => q !== undefined),
-        status: { $nin: Array.from(TERMINAL_STATUSES) },
-      },
-      {
-        $set: {
-          status: EscrowStatus.RELEASED,
-          releaseTransactionHash: transactionHash,
-          releasedAt: new Date(timestamp * 1000),
-          lastSyncedLedger: ledger,
-        },
-        $push: {
-          transactions: {
-            hash: transactionHash,
-            type: 'release',
-            ledger,
-            recordedAt: new Date(),
-          },
-        },
-      },
-      { new: true },
-    );
-
-    if (!updated) {
-      logger.warn(
-        `[EscrowIndexerService] escrow_released: no update for escrowId=${escrowId} — already resolved or not found`,
-      );
-      return;
-    }
-
-    logger.info(
-      `[EscrowIndexerService] Escrow released: escrowId=${escrowId} txHash=${transactionHash} ledger=${ledger}`,
-    );
+    const escrow = await this.escrowRecorder.recordEscrowFunded(input);
+    await this.lifecycle.dispatchConfirmed(escrow, 'locked', latestLedger);
+    return escrow;
   }
 
-  /**
-   * Handles an escrow_refunded event from the Soroban indexer.
-   * Updates escrow status to 'refunded' and records the settlement transaction.
-   *
-   * Idempotent: replaying the same transaction hash is a no-op so the indexer
-   * can safely re-process a ledger range without producing duplicate updates.
-   *
-   * @param event - The typed escrow_refunded event
-   * @throws Error if database operation fails (not caught; caller handles)
-   */
-  async handleEscrowRefunded(event: EscrowResolvedEvent): Promise<void> {
-    const { escrowId, transactionHash, ledger, timestamp } = event;
-
-    // Check for idempotency: if this transaction hash is already recorded, skip
-    const existing = await Escrow.findOne({
-      $or: [
-        { _id: Types.ObjectId.isValid(escrowId) ? escrowId : undefined },
-        { contractId: escrowId },
-      ].filter((q) => q !== undefined),
-      'transactions.hash': transactionHash,
-    });
-
-    if (existing) {
-      logger.info(
-        `[EscrowIndexerService] Skipping already-processed escrow_refunded txHash=${transactionHash}`,
-      );
-      return;
-    }
-
-    // Update only if not already in a terminal status (released or refunded)
-    const updated = await Escrow.findOneAndUpdate(
-      {
-        $or: [
-          { _id: Types.ObjectId.isValid(escrowId) ? new Types.ObjectId(escrowId) : undefined },
-          { contractId: escrowId },
-        ].filter((q) => q !== undefined),
-        status: { $nin: Array.from(TERMINAL_STATUSES) },
-      },
-      {
-        $set: {
-          status: EscrowStatus.REFUNDED,
-          refundTransactionHash: transactionHash,
-          refundedAt: new Date(timestamp * 1000),
-          lastSyncedLedger: ledger,
-        },
-        $push: {
-          transactions: {
-            hash: transactionHash,
-            type: 'refund',
-            ledger,
-            recordedAt: new Date(),
-          },
-        },
-      },
-      { new: true },
-    );
-
-    if (!updated) {
-      logger.warn(
-        `[EscrowIndexerService] escrow_refunded: no update for escrowId=${escrowId} — already resolved or not found`,
-      );
-      return;
-    }
-
-    logger.info(
-      `[EscrowIndexerService] Escrow refunded: escrowId=${escrowId} txHash=${transactionHash} ledger=${ledger}`,
-    );
+  async handleEscrowReleased(
+    event: EscrowResolvedEvent,
+    latestLedger: number = event.ledger,
+  ): Promise<void> {
+    const updated = await this.recordResolution(event, EscrowStatus.RELEASED);
+    if (updated) await this.lifecycle.dispatchConfirmed(updated, 'released', latestLedger);
   }
 
-  /**
-   * Retrieves an escrow by its MongoDB ObjectId or contract ID.
-   * Used by controllers for querying escrow status.
-   *
-   * @param escrowId - MongoDB ObjectId or contract ID
-   * @returns The escrow document, or null if not found
-   */
+  async handleEscrowRefunded(
+    event: EscrowResolvedEvent,
+    _latestLedger: number = event.ledger,
+  ): Promise<void> {
+    await this.recordResolution(event, EscrowStatus.REFUNDED);
+  }
+
   async getEscrowByEscrowId(escrowId: string): Promise<IEscrow | null> {
-    const query: Record<string, unknown> = {};
+    return this.escrows.findByIdOrContractId(escrowId, { lean: true });
+  }
 
-    if (Types.ObjectId.isValid(escrowId)) {
-      query._id = new Types.ObjectId(escrowId);
-    } else {
-      query.contractId = escrowId;
+  private async recordResolution(
+    event: EscrowResolvedEvent,
+    status: EscrowStatus.RELEASED | EscrowStatus.REFUNDED,
+  ): Promise<IEscrow | null> {
+    const { escrowId, transactionHash, ledger, timestamp } = event;
+    const replay = await this.escrows.findByTransactionHash(escrowId, transactionHash);
+    if (replay) {
+      logger.info(
+        `[EscrowIndexerService] Skipping already-processed ${event.type} txHash=${transactionHash}`,
+      );
+      return null;
     }
 
-    return Escrow.findOne(query).lean().exec();
+    const transaction: IEscrowTransaction = {
+      hash: transactionHash,
+      type: status === EscrowStatus.RELEASED ? 'release' : 'refund',
+      ledger,
+      recordedAt: new Date(),
+    };
+    const updated = await this.escrows.recordIndexedResolution(
+      escrowId,
+      status,
+      transaction,
+      new Date(timestamp * 1000),
+      TERMINAL_ESCROW_STATUSES,
+    );
+
+    if (!updated) {
+      logger.warn(
+        `[EscrowIndexerService] ${event.type}: no update for escrowId=${escrowId} — already resolved or not found`,
+      );
+      return null;
+    }
+
+    logger.info(
+      `[EscrowIndexerService] ${event.type}: escrowId=${escrowId} txHash=${transactionHash} ledger=${ledger}`,
+    );
+    return updated;
   }
 }
 

@@ -133,6 +133,47 @@ describe('WebhookService - Versioning and Batching (Issue #243)', () => {
       expect(attempt?.status).toBe(WebhookDeliveryStatus.SUCCESS);
       expect(attempt?.payload.schemaVersion).toBe(DEFAULT_WEBHOOK_SCHEMA_VERSION);
     });
+
+    it.each([
+      [WebhookEvent.ESCROW_VERIFIED, 'locked' as const],
+      [WebhookEvent.ESCROW_RELEASED, 'released' as const],
+    ])('dispatches %s with an HMAC-signed proof and delivery attempt', async (event, status) => {
+      const { webhook, secret } = await webhookService.registerWebhook({
+        merchantId,
+        url: 'https://merchant.example.com/escrow',
+        events: [event],
+      });
+      mockedAxios.post.mockResolvedValueOnce({ status: 200, data: { ok: true } });
+      const delivery = {
+        _id: new Types.ObjectId(),
+        sender: new Types.ObjectId(merchantId),
+        trackingNumber: 'TRK-ESCROW',
+        status: DeliveryStatus.FUNDED,
+      } as unknown as IDelivery;
+      const proof = {
+        ledger: 123,
+        transactionHash: 'a'.repeat(64),
+        confirmationCount: 3,
+      };
+
+      await webhookService.dispatchEscrowEvent(delivery, 'escrow-record-id', status, proof, false);
+      await webhookService.dispatchEscrowEvent(delivery, 'escrow-record-id', status, proof, false);
+
+      expect(mockedAxios.post).toHaveBeenCalledTimes(1);
+      const [, sentPayload, config] = mockedAxios.post.mock.calls[0];
+      const payload = sentPayload as Record<string, unknown>;
+      expect(payload.event).toBe(event);
+      expect(payload.data).toEqual(
+        expect.objectContaining({ escrowId: 'escrow-record-id', status, proof, stale: false }),
+      );
+      const signature = (config?.headers as Record<string, string>)['X-SwiftChain-Signature'];
+      expect(webhookService.verifySignature(JSON.stringify(payload), signature, secret)).toBe(true);
+
+      const attempt = await WebhookDeliveryAttempt.findOne({ webhook: webhook._id });
+      expect(attempt?.event).toBe(event);
+      expect(attempt?.status).toBe(WebhookDeliveryStatus.SUCCESS);
+      expect(await WebhookDeliveryAttempt.countDocuments({ webhook: webhook._id })).toBe(1);
+    });
   });
 
   describe('Event Batching & Flush Window', () => {
