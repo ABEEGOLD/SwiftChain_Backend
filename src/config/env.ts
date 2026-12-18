@@ -122,6 +122,8 @@ interface EnvConfig {
   // ── ETA cache / routing ──────────────────────────────────────
   /** TTL (s) for cached ETA computations. Default: 600 */
   ETA_CACHE_TTL_SECONDS: number;
+  /** TTL (s) for cached verified escrow proof payloads. Default: 30 */
+  ESCROW_PROOF_CACHE_TTL_SECONDS: number;
   /** Geohash precision used to key the ETA cache. Default: 7 */
   ETA_GEOHASH_PRECISION: number;
   /** Google Maps Directions API key. Blank disables live routing. */
@@ -446,6 +448,7 @@ const envSchema = z.object({
 
   // ── ETA cache / routing ──────────────────────────────────────
   ETA_CACHE_TTL_SECONDS: numeric(z.coerce.number().int().min(1).default(600)),
+  ESCROW_PROOF_CACHE_TTL_SECONDS: numeric(z.coerce.number().int().min(1).max(86400).default(30)),
   ETA_GEOHASH_PRECISION: numeric(z.coerce.number().int().min(1).max(12).default(7)),
   GOOGLE_MAPS_API_KEY: z.string().default(''),
   OPENWEATHER_API_KEY: z.string().default(''),

@@ -1,6 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import httpStatus from 'http-status-codes';
 import { escrowService } from '../services/escrow.service';
+import { escrowProofService } from '../services/escrowProofService';
 import { syncEscrowFundedEvents } from '../indexer/escrowHandlers';
 import { AppError } from '../utils/AppError';
 import { sendSuccess } from '../utils/responseWrapper';
@@ -28,6 +29,22 @@ export class EscrowController {
     try {
       const escrow = await escrowService.getByContractId(req.params.contractId);
       sendSuccess(res, escrow, 'Escrow retrieved successfully', httpStatus.OK);
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
+   * GET /api/v1/escrow/:escrowId/proof
+   *
+   * Return the verified on-chain proof payload for an escrow. Proofs are
+   * served from a short-lived Redis cache keyed by escrow id and fall back to
+   * live verification when the cache is unavailable.
+   */
+  async getProof(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const proof = await escrowProofService.getEscrowProof(req.params.escrowId);
+      sendSuccess(res, proof, 'Escrow proof retrieved successfully', httpStatus.OK);
     } catch (error) {
       next(error);
     }

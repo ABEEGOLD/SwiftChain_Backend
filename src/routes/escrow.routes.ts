@@ -14,6 +14,7 @@ import authenticate from '../middleware/authenticate';
  *   POST /api/v1/escrow/fund                  — record an on-chain escrow_funded event (idempotent)
  *   GET  /api/v1/escrow/delivery/:deliveryId  — escrow record for a delivery
  *   GET  /api/v1/escrow/contract/:contractId  — escrow record for a contract id
+ *   GET  /api/v1/escrow/:escrowId/proof       — cached on-chain proof payload for an escrow
  *   POST /api/v1/escrow/sync                  — manually trigger an escrow_funded indexer poll
  *   POST /api/v1/escrow/release               — release an escrow with distributed locking
  */
@@ -94,6 +95,7 @@ router.post(
 
 router.get('/delivery/:deliveryId', escrowController.getByDelivery.bind(escrowController));
 router.get('/contract/:contractId', escrowController.getByContract.bind(escrowController));
+router.get('/:escrowId/proof', escrowController.getProof.bind(escrowController));
 router.post('/sync', escrowController.sync.bind(escrowController));
 router.post('/release', escrowController.release.bind(escrowController));
 
