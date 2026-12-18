@@ -1,3 +1,4 @@
+import { StrKey } from '@stellar/stellar-sdk';
 import { z } from 'zod';
 import { validateAsset } from '../services/currencyService';
 
@@ -75,3 +76,22 @@ export const fundEscrowBodySchema = z
   });
 
 export type FundEscrowBody = z.infer<typeof fundEscrowBodySchema>;
+
+/**
+ * Path params for `GET /api/v1/escrow/contract/:contractId/verify`.
+ *
+ * `contractId` must be a valid Soroban contract address (`C...`) because the
+ * verification path reads contract data for that address.
+ */
+export const verifyEscrowParamsSchema = z.object({
+  contractId: z
+    .string()
+    .trim()
+    .min(1, 'contractId is required')
+    .max(128, 'contractId cannot exceed 128 characters')
+    .refine((value) => StrKey.isValidContract(value), {
+      message: 'contractId must be a valid Soroban contract address',
+    }),
+});
+
+export type VerifyEscrowParams = z.infer<typeof verifyEscrowParamsSchema>;

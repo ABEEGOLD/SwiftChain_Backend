@@ -1,6 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import httpStatus from 'http-status-codes';
 import { escrowService } from '../services/escrow.service';
+import { escrowVerificationService } from '../services/escrowVerificationService';
 import { syncEscrowFundedEvents } from '../indexer/escrowHandlers';
 import { AppError } from '../utils/AppError';
 import { sendSuccess } from '../utils/responseWrapper';
@@ -28,6 +29,28 @@ export class EscrowController {
     try {
       const escrow = await escrowService.getByContractId(req.params.contractId);
       sendSuccess(res, escrow, 'Escrow retrieved successfully', httpStatus.OK);
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
+   * Verify a stored escrow against its on-chain contract balance.
+   *
+   * Supports native XLM and issued assets. The response includes normalized
+   * display values with 7-decimal stroop precision.
+   *
+   * @route GET /api/v1/escrow/contract/:contractId/verify
+   */
+  async verify(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const result = await escrowVerificationService.verifyByContractId(req.params.contractId);
+      sendSuccess(
+        res,
+        result,
+        result.verified ? 'Escrow verified successfully' : 'Escrow verification completed',
+        httpStatus.OK,
+      );
     } catch (error) {
       next(error);
     }

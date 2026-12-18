@@ -212,6 +212,28 @@ curl -i "$API_ORIGIN/api/v1/escrow/contract/<SOROBAN_CONTRACT_ID>" \
   -H "Authorization: Bearer $TOKEN"
 ```
 
+### Verify Escrow Balance
+
+`GET /api/v1/escrow/contract/:contractId/verify`
+
+**Authentication:** Bearer JWT. Loads the escrow from MongoDB, resolves whether
+its funding asset is native XLM or an issued asset (`code` + `issuer`), reads
+the matching Stellar Asset Contract balance from Soroban RPC, and compares it
+with the stored amount. Amounts use 7 decimal places (1 unit = 10^7 stroops).
+The response includes `verified`, an optional `reason`, and explicit `display`
+values in display units. Unknown or incomplete asset metadata
+(`MISSING_ISSUER`, `UNKNOWN_ASSET`, `INVALID_ISSUER`) returns HTTP 200 with
+`verified: false` and no on-chain read.
+
+**Responses:** `200` verification result; `400` invalid contract id; `401`
+missing or invalid JWT; `404` escrow not found; `422` stored escrow has an
+invalid contract id or amount; `502` Soroban RPC balance read failed.
+
+```bash
+curl -i "$API_ORIGIN/api/v1/escrow/contract/<SOROBAN_CONTRACT_ID>/verify" \
+  -H "Authorization: Bearer $TOKEN"
+```
+
 ### Sync Funded Events
 
 `POST /api/v1/escrow/sync`
