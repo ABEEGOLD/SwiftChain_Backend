@@ -153,6 +153,19 @@ The server then calls:
 socket.leave(room);
 ```
 
+Authenticated sockets are automatically joined to their private
+`notifications:<userId>` room. Clients cannot request membership in
+`notifications:` rooms through `join_room`.
+
+## Indexed escrow lifecycle events
+
+When the indexer confirms a lock or release, the server emits `escrow_locked`
+or `escrow_released` to `delivery:<deliveryId>` and each involved user's
+private notification room. Payloads contain `deliveryId`, `escrowId`, `status`,
+`stale`, and an on-chain `proof` object with ledger, transaction hash, and
+confirmation count. The delivery room is shared with authorized participants;
+private notification rooms are not client-joinable.
+
 ---
 
 # Client-to-Server Events

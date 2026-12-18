@@ -3,8 +3,10 @@ import { DeliveryMilestone } from '../models/DeliveryEvent';
 import { IDelivery } from '../models/Delivery';
 import { deliveryRepository, DeliveryRepository } from '../repositories/DeliveryRepository';
 import { deliveryService, DeliveryService } from './delivery.service';
+import { notificationService, NotificationService } from './notificationService';
 import { webhookService, WebhookService } from './webhookService';
 import { escrowVerificationService, EscrowVerificationService } from './escrowVerificationService';
+import { emitEscrowLifecycle } from '../sockets/connectionHandler';
 import type {
   EscrowVerificationProof,
   EscrowVerificationResponse,
@@ -17,6 +19,7 @@ export class EscrowLifecycleService {
   constructor(
     private readonly deliveries: DeliveryRepository = deliveryRepository,
     private readonly deliveryMilestones: DeliveryService = deliveryService,
+    private readonly notifications: NotificationService = notificationService,
     private readonly webhooks: WebhookService = webhookService,
     private readonly verification: EscrowVerificationService = escrowVerificationService,
   ) {}
@@ -91,10 +94,25 @@ export class EscrowLifecycleService {
       );
     }
 
+    const recipients = this.getParticipantIds(delivery);
     const escrowId = String(escrow._id);
-    await this.runConsumer('webhook', escrowId, () =>
-      this.webhooks.dispatchEscrowEvent(delivery, escrowId, status, proof, stale, verification),
-    );
+    await Promise.all([
+      this.runConsumer('push', escrowId, () =>
+        this.notifications.notifyEscrowLifecycle(delivery, escrowId, status, proof, stale),
+      ),
+      this.runConsumer('webhook', escrowId, () =>
+        this.webhooks.dispatchEscrowEvent(delivery, escrowId, status, proof, stale, verification),
+      ),
+      this.runConsumer('socket', escrowId, async () =>
+        emitEscrowLifecycle(String(delivery._id), recipients, {
+          deliveryId: String(delivery._id),
+          escrowId,
+          status,
+          proof,
+          stale,
+        }),
+      ),
+    ]);
   }
 
   private buildProof(
@@ -119,8 +137,16 @@ export class EscrowLifecycleService {
     };
   }
 
+  private getParticipantIds(delivery: IDelivery): string[] {
+    return [
+      delivery.sender ? String(delivery.sender) : '',
+      delivery.userId ?? '',
+      delivery.driverId ?? '',
+    ].filter((userId): userId is string => userId.length > 0);
+  }
+
   private async runConsumer(
-    consumer: 'timeline' | 'webhook',
+    consumer: 'timeline' | 'push' | 'webhook' | 'socket',
     escrowId: string,
     run: () => Promise<unknown>,
   ): Promise<void> {
