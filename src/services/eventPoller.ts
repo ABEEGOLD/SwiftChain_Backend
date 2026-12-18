@@ -23,16 +23,29 @@
 import { createHash } from 'crypto';
 import { rpc as StellarRpc, xdr } from '@stellar/stellar-sdk';
 import EventLog, { IEventLog } from '../models/EventLog';
+import { IndexerStatus } from '../models/IndexerStatus';
 import { sorobanRpcClient, stellarConfig } from '../config/stellar';
+import { escrowIndexerConfig } from '../config/escrow';
+import env from '../config/env';
 import { recordBatchWithCheckpoint } from './eventLogService';
+import { contractAbiService } from './contractAbiService';
+import { eventCorrelationService, extractEntityFromRpcEvent } from './eventCorrelationService';
+import {
+  EventFamily,
+  getEventPayloadSchema,
+  validateSorobanEventPayload,
+} from '../validators/eventSchemas';
 import logger from '../config/logger';
 import { entityIdFromEvent, indexerLog } from '../utils/indexerLog';
 import { nextEventLogRetryAt } from '../utils/eventLogBackoff';
 import { computeEventHashFromRpcEvent } from '../utils/eventHash';
 import { handleEscrowFundedEvent } from '../indexer/escrowHandlers';
 import prometheusMetricsService from './prometheusMetricsService';
-import type { ISorobanRpcClient, SorobanGetEventsRequest } from './providers/sorobanRpcClient';
+import type { SorobanGetEventsRequest } from './providers/sorobanRpcClient';
 import { defaultSorobanRpcClient } from './providers/adapters';
+
+const INDEXER_BATCH_LEDGERS = 100;
+const BATCH_LEDGER_CAP = 1_000;
 
 export async function resolveStartLedger(): Promise<number> {
   const lastFromEventLog = await EventLog.findOne(
@@ -113,37 +126,6 @@ export async function poll(): Promise<void> {
   );
 }
 
-export interface EventPollerHandle {
-  stop(): void;
-}
-
-export async function startEventPoller(): Promise<EventPollerHandle> {
-  logger.info('[EventPoller] Starting batch event poller');
-  let intervalId: ReturnType<typeof setInterval> | null = null;
-  const tick = async (): Promise<void> => {
-    try {
-      await poll();
-    } catch (error) {
-      logger.error('[EventPoller] Polling tick failed', { error });
-    }
-  };
-  await tick();
-  intervalId = setInterval(tick, 1000);
-  return {
-    stop(): void {
-      if (intervalId) {
-        clearInterval(intervalId);
-        intervalId = null;
-      }
-      logger.info('[EventPoller] Stopped polling');
-    },
-  };
-}
-
-export async function stopEventPoller(_handle: EventPollerHandle): Promise<void> {
-  _handle.stop();
-}
-
 export type IndexedEventType = 'delivery' | 'escrow' | 'dispute' | 'reputation' | 'milestone';
 
 export interface EventSubscription {
@@ -151,24 +133,6 @@ export interface EventSubscription {
   topic: string;
   handle: (event: StellarRpc.Api.EventResponse) => Promise<unknown>;
 }
-
-export interface EventReplayer {
-  replay(entry: {
-    eventType: string;
-    transactionHash: string;
-    ledgerSequence: number;
-    eventData: Record<string, unknown>;
-  }): Promise<void>;
-}
-
-export const getEventReplayer = (): EventReplayer | null => {
-  if (!stellarConfig.escrowContractId) return null;
-  return {
-    replay: async (): Promise<void> => {
-      throw new Error('Replay not implemented in batch poller');
-    },
-  };
-};
 
 export interface EventPollerOptions {
   rpc: {
@@ -217,6 +181,7 @@ export interface EventReplayer {
 
 const DEFAULT_INTERVAL_MS = 10_000;
 const DEFAULT_PAGE_SIZE = 100;
+const DUPLICATE_KEY_ERROR_CODE = 11000;
 
 /** Topic filter key as the RPC node expects it: the base64 XDR of the symbol. */
 const topicKey = (topic: string): string => xdr.ScVal.scvSymbol(topic).toXDR('base64');
@@ -505,6 +470,8 @@ export class EventPoller implements EventReplayer {
   ): Promise<EventOutcome> {
     const { eventType, handle, topic } = subscription;
     const transactionHash = event.txHash;
+    const payloadHash = computeEventPayloadHash(event);
+    const eventHash = computeEventHashFromRpcEvent(event, this.options.contractId);
     const context = {
       ledgerSeq: event.ledger,
       eventType,
@@ -513,40 +480,36 @@ export class EventPoller implements EventReplayer {
     };
 
     const existing = await EventLog.findOne({ transactionHash, eventType }).lean();
-    if (existing && existing.status !== 'pending') {
-      indexerLog('debug', '[EventPoller] Duplicate event skipped', context, {
-        topic,
-        transactionHash,
-        recordedStatus: existing.status,
-      });
-      return 'duplicates';
+    if (existing) {
+      const recordedHash = (existing.eventData as { payloadHash?: string } | null | undefined)
+        ?.payloadHash;
+      if (recordedHash && recordedHash !== payloadHash) {
+        prometheusMetricsService.recordIndexerIngestionError();
+        logger.error(
+          `[EventPoller] Conflicting late replay rejected — type=${eventType} tx=${transactionHash} ` +
+            `ledger=${event.ledger}`,
+        );
+        throw new ConflictingEventReplayError(
+          transactionHash,
+          eventType,
+          recordedHash,
+          payloadHash,
+        );
+      }
+      if (existing.status !== 'pending') {
+        indexerLog('debug', '[EventPoller] Duplicate event skipped', context, {
+          topic,
+          transactionHash,
+          recordedStatus: existing.status,
+        });
+        return 'duplicates';
+      }
     }
 
     if (!existing) {
       try {
         await EventLog.create({
           eventType,
-          recordedHash,
-          payloadHash,
-        );
-      }
-      if (existing.status !== 'pending') return 'duplicates';
-    }
-
-    if (replayed && record.status !== 'pending') return 'duplicates';
-
-    try {
-      await handle(event);
-      await EventLog.updateOne(
-        { _id: record._id },
-        { $set: { status: 'processed', processedAt: new Date(), eventHash } },
-      );
-
-      // Populate the event correlation index for tx/ledger -> off-chain entity lookups (#334).
-      const target = extractEntityFromRpcEvent(eventType, event);
-      if (target) {
-        await eventCorrelationService.recordCorrelation({
-          contractId: this.options.contractId,
           transactionHash,
           ledgerSequence: event.ledger,
           contractId: this.options.contractId,
@@ -555,6 +518,7 @@ export class EventPoller implements EventReplayer {
             ledgerClosedAt: event.ledgerClosedAt,
             payloadHash,
           },
+          eventHash,
           status: 'pending',
         });
       } catch (error) {
@@ -569,6 +533,7 @@ export class EventPoller implements EventReplayer {
         }
         throw error;
       }
+    }
 
     indexerLog('debug', '[EventPoller] Dispatching event to handler', context, {
       topic,
@@ -578,18 +543,40 @@ export class EventPoller implements EventReplayer {
 
     try {
       await handle(event);
-      await EventLog.markAsProcessed(transactionHash, eventType);
+      await EventLog.updateOne(
+        { transactionHash, eventType },
+        { $set: { status: 'processed', processedAt: new Date(), eventHash } },
+      );
+
+      // Populate the event correlation index for tx/ledger -> off-chain entity lookups (#334).
+      const target = extractEntityFromRpcEvent(eventType, event);
+      if (target) {
+        await eventCorrelationService.recordCorrelation({
+          contractId: this.options.contractId,
+          transactionHash,
+          ledgerSequence: event.ledger,
+          eventType,
+          eventHash,
+          topic,
+          entityType: target.entityType,
+          entityId: target.entityId,
+          metadata: { eventId: event.id, payloadHash },
+        });
+      }
+
       indexerLog('debug', '[EventPoller] Event processed', context, { topic, transactionHash });
       return 'processed';
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : String(error);
       await EventLog.updateOne(
-        { _id: record._id },
+        { transactionHash, eventType },
         {
-          status: 'failed',
-          errorMessage,
-          lastError: errorMessage,
-          nextRetryAt: nextEventLogRetryAt(1),
+          $set: {
+            status: 'failed',
+            errorMessage,
+            lastError: errorMessage,
+            nextRetryAt: nextEventLogRetryAt(1),
+          },
         },
       );
       indexerLog('error', '[EventPoller] Handler failed', context, {
@@ -625,14 +612,6 @@ export class EventPoller implements EventReplayer {
     }
     return this.inFlight;
   }
-  async replay(_entry: {
-    eventType: string;
-    transactionHash: string;
-    ledgerSequence: number;
-    eventData: Record<string, unknown>;
-  }): Promise<void> {}
-  start(): void {}
-  stop(): void {}
 }
 
 // ─── Process-wide instance ─────────────────────────────────────────────────────

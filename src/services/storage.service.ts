@@ -23,6 +23,8 @@ export interface StoredObject {
 export interface StorageDriver {
   /** Persist `buffer` under a unique key derived from `originalName` and return its URL. */
   upload(buffer: Buffer, originalName: string, mimeType: string): Promise<StoredObject>;
+  /** Read back the raw bytes stored under `key` so content hashes can be re-verified. */
+  read(key: string): Promise<Buffer>;
   /** Remove the object stored under `key`. Missing objects are not an error. */
   delete(key: string): Promise<void>;
 }
@@ -61,6 +63,11 @@ export class LocalStorageDriver implements StorageDriver {
     return { key, url };
   }
 
+  public async read(key: string): Promise<Buffer> {
+    const absolutePath = this.resolveWithinRoot(key, 'read');
+    return fs.readFile(absolutePath);
+  }
+
   public async delete(key: string): Promise<void> {
     const absolutePath = this.resolveWithinRoot(key, 'delete');
 
@@ -76,7 +83,7 @@ export class LocalStorageDriver implements StorageDriver {
    * Resolve `key` against the upload root and refuse anything that escapes it
    * (e.g. `../../etc/passwd`), for both reads/writes and deletes.
    */
-  private resolveWithinRoot(key: string, action: 'write' | 'delete'): string {
+  private resolveWithinRoot(key: string, action: 'write' | 'read' | 'delete'): string {
     const root = path.resolve(process.cwd(), this.uploadDir);
     const absolutePath = path.resolve(root, key);
     if (!absolutePath.startsWith(root + path.sep)) {
@@ -135,6 +142,17 @@ export class S3StorageDriver implements StorageDriver {
     logger.debug(`[Storage] S3 upload written — bucket=${env.AWS_S3_BUCKET} key=${key}`);
 
     return { key, url };
+  }
+
+  public async read(key: string): Promise<Buffer> {
+    const response = await this.client.send(
+      new GetObjectCommand({ Bucket: env.AWS_S3_BUCKET, Key: key }),
+    );
+    if (!response.Body) {
+      throw new Error(`Stored S3 object body is empty — key=${key}`);
+    }
+    const bytes = await response.Body.transformToByteArray();
+    return Buffer.from(bytes);
   }
 
   public async delete(key: string): Promise<void> {

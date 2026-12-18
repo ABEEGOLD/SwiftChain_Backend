@@ -1,7 +1,9 @@
+import crypto from 'crypto';
 import { StatusCodes } from 'http-status-codes';
 import mongoose from 'mongoose';
-import { Evidence, IEvidence } from '../models/Evidence';
+import { Evidence, EvidenceHashAlgorithm, IEvidence } from '../models/Evidence';
 import { getStorageDriver } from './storage.service';
+import { recordEvidenceHash } from './disputeService';
 import env from '../config/env';
 import AppError from '../utils/AppError';
 import logger from '../config/logger';
@@ -28,6 +30,47 @@ export interface UploadEvidenceInput {
   buffer: Buffer;
   sizeBytes: number;
 }
+
+/** Hash algorithm used to anchor uploaded evidence bytes. */
+export const EVIDENCE_HASH_ALGORITHM: EvidenceHashAlgorithm = 'sha256';
+
+export interface EvidenceVerificationResult {
+  evidenceId: string;
+  url: string;
+  storageKey: string;
+  storedHash: string | null;
+  recomputedHash: string | null;
+  hashAlgorithm: EvidenceHashAlgorithm;
+  verified: boolean;
+  reason?: 'missing_hash' | 'missing_object' | 'hash_mismatch';
+}
+
+// ─── Hash helpers ────────────────────────────────────────────────────────────
+
+/** Compute the stable SHA-256 content hash of a file buffer. */
+export const computeEvidenceContentHash = (buffer: Buffer): string =>
+  crypto.createHash(EVIDENCE_HASH_ALGORITHM).update(buffer).digest('hex');
+
+/**
+ * Recompute the hash of `buffer` and compare it with the hash stored on the
+ * evidence record using a constant-time comparison.
+ */
+export const verifyEvidenceContentHash = (
+  evidence: Pick<IEvidence, 'contentHash'>,
+  buffer: Buffer,
+): boolean => {
+  if (!evidence.contentHash) return false;
+  const expectedHash = evidence.contentHash.toLowerCase();
+  if (!/^[a-f0-9]{64}$/.test(expectedHash)) return false;
+  const recomputedHash = computeEvidenceContentHash(buffer);
+  const actualBuffer = Buffer.from(expectedHash, 'hex');
+  const recomputedBuffer = Buffer.from(recomputedHash, 'hex');
+  return (
+    actualBuffer.length === recomputedBuffer.length &&
+    actualBuffer.length > 0 &&
+    crypto.timingSafeEqual(actualBuffer, recomputedBuffer)
+  );
+};
 
 // ─── Service ───────────────────────────────────────────────────────────────────
 
@@ -68,6 +111,7 @@ export const uploadEvidence = async (input: UploadEvidenceInput): Promise<IEvide
     );
   }
 
+  const contentHash = computeEvidenceContentHash(buffer);
   const driver = getStorageDriver();
   const stored = await driver.upload(buffer, originalName, mimeType);
 
@@ -80,11 +124,21 @@ export const uploadEvidence = async (input: UploadEvidenceInput): Promise<IEvide
     originalName,
     mimeType,
     sizeBytes,
+    contentHash,
+    hashAlgorithm: EVIDENCE_HASH_ALGORITHM,
+  });
+
+  await recordEvidenceHash({
+    disputeId,
+    evidenceId: String(evidence._id),
+    url: evidence.url,
+    contentHash,
+    hashAlgorithm: EVIDENCE_HASH_ALGORITHM,
   });
 
   logger.info(
     `[Evidence] Uploaded — disputeId=${disputeId} uploadedBy=${uploadedBy} ` +
-      `key=${stored.key} sizeBytes=${sizeBytes}`,
+      `key=${stored.key} sizeBytes=${sizeBytes} sha256=${contentHash}`,
   );
 
   return evidence;
@@ -99,4 +153,66 @@ export const getEvidenceForDispute = async (disputeId: string): Promise<IEvidenc
   }
 
   return Evidence.find({ disputeId }).sort({ createdAt: -1 });
+};
+
+/**
+ * Read the stored bytes for a single evidence record, recompute its SHA-256
+ * hash, and compare it with the hash persisted at upload time.
+ */
+export const verifyStoredEvidence = async (
+  evidence: IEvidence,
+): Promise<EvidenceVerificationResult> => {
+  const base = {
+    evidenceId: String(evidence._id),
+    url: evidence.url,
+    storageKey: evidence.storageKey,
+    storedHash: evidence.contentHash ?? null,
+    hashAlgorithm: evidence.hashAlgorithm ?? EVIDENCE_HASH_ALGORITHM,
+  };
+
+  if (!evidence.contentHash) {
+    return {
+      ...base,
+      recomputedHash: null,
+      verified: false,
+      reason: 'missing_hash',
+    };
+  }
+
+  let bytes: Buffer;
+  try {
+    bytes = await getStorageDriver().read(evidence.storageKey);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Unknown error';
+    logger.warn(
+      `[Evidence] Could not read stored object for evidence ${base.evidenceId}: ${message}`,
+    );
+    return {
+      ...base,
+      recomputedHash: null,
+      verified: false,
+      reason: 'missing_object',
+    };
+  }
+
+  const recomputedHash = computeEvidenceContentHash(bytes);
+  const verified = verifyEvidenceContentHash(evidence, bytes);
+
+  return {
+    ...base,
+    recomputedHash,
+    verified,
+    ...(verified ? {} : { reason: 'hash_mismatch' as const }),
+  };
+};
+
+/**
+ * Verify every evidence record linked to a dispute against the bytes currently
+ * held in storage.
+ */
+export const verifyEvidenceForDispute = async (
+  disputeId: string,
+): Promise<EvidenceVerificationResult[]> => {
+  const evidence = await getEvidenceForDispute(disputeId);
+  return Promise.all(evidence.map((item) => verifyStoredEvidence(item)));
 };

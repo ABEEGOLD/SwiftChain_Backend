@@ -263,6 +263,8 @@ interface EnvConfig {
   // ── Proof of delivery ──────────────────────────────────────────────────────
   PROOF_OF_DELIVERY_MAX_SIZE_MB: number;
   POD_ATTESTATION_SECRET: string;
+  /** HMAC secret used to sign dispute evidence attestations. Min 16 chars. */
+  DISPUTE_ATTESTATION_SECRET: string;
 
   // ── Admin dashboard ──────────────────────────────────────────────────────
   /** TTL (s) of the Redis cache for aggregated admin dashboard metrics. Default: 60 */
@@ -537,6 +539,7 @@ const envSchema = z.object({
   // ── Proof of delivery ──────────────────────────────────────────────────────
   PROOF_OF_DELIVERY_MAX_SIZE_MB: numeric(z.coerce.number().int().min(1).default(8)),
   POD_ATTESTATION_SECRET: z.string().trim().min(16).default('change_me_in_prod_change_me'),
+  DISPUTE_ATTESTATION_SECRET: z.string().trim().min(16).default('change_me_in_prod_change_me'),
 
   // ── Admin dashboard ──────────────────────────────────────────────────────
   /** TTL (s) of the Redis cache for aggregated admin dashboard metrics. Default: 60 */
