@@ -85,12 +85,6 @@ const EventLogSchema = new Schema<IEventLog, IEventLogModel>(
       type: Date,
       default: null,
     },
-    transactionHash: { type: String, required: true, trim: true },
-    ledgerSequence: { type: Number, required: true },
-    contractId: { type: String, required: false },
-    eventData: { type: mongoose.Schema.Types.Mixed, required: true, default: {} },
-    indexedAt: { type: Date, required: false },
-    processedAt: { type: Date, required: true, default: null },
     status: {
       type: String,
       required: true,
@@ -214,38 +208,51 @@ EventLogSchema.static(
     this: IEventLogModel,
     data: Partial<IEventLog>,
   ): Promise<{ event: IEventLog; replayed: boolean }> {
-    if (data.eventHash) {
-      const existingByHash = await this.findOne({ eventHash: data.eventHash });
-      if (existingByHash) {
-        return { event: existingByHash, replayed: true };
-      }
-    }
-
+    const lookup: Record<string, unknown>[] = [];
+    if (data.eventHash) lookup.push({ eventHash: data.eventHash });
     if (data.transactionHash && data.eventType) {
-      const existingByLegacy = await this.findOne({
+      lookup.push({
         transactionHash: data.transactionHash,
         eventType: data.eventType,
       });
-      if (existingByLegacy) {
-        return { event: existingByLegacy, replayed: true };
-      }
     }
 
     try {
-      const created = await this.create(data);
-      return { event: created, replayed: false };
+      if (lookup.length === 0) {
+        return { event: await this.create(data), replayed: false };
+      }
+
+      const filter = lookup.length === 1 ? lookup[0] : { $or: lookup };
+      const result = await this.findOneAndUpdate(
+        filter,
+        { $setOnInsert: data },
+        { upsert: true, new: true, includeResultMetadata: true, runValidators: true },
+      );
+      if (!result.value) {
+        throw new Error('EventLog upsert returned no document.');
+      }
+      return {
+        event: result.value,
+        replayed: result.lastErrorObject?.updatedExisting === true,
+      };
     } catch (error: unknown) {
       const isDuplicate =
         typeof error === 'object' && error !== null && (error as { code?: number }).code === 11000;
       if (isDuplicate) {
+        const duplicateLookup: Record<string, unknown>[] = [];
+        if (data.eventHash) duplicateLookup.push({ eventHash: data.eventHash });
+        if (data.transactionHash && data.eventType) {
+          duplicateLookup.push({
+            transactionHash: data.transactionHash,
+            eventType: data.eventType,
+          });
+        }
         const existing =
-          (data.eventHash ? await this.findOne({ eventHash: data.eventHash }) : null) ??
-          (data.transactionHash && data.eventType
-            ? await this.findOne({
-                transactionHash: data.transactionHash,
-                eventType: data.eventType,
-              })
-            : null);
+          duplicateLookup.length > 0
+            ? await this.findOne(
+                duplicateLookup.length === 1 ? duplicateLookup[0] : { $or: duplicateLookup },
+              )
+            : null;
         if (existing) {
           return { event: existing, replayed: true };
         }
@@ -257,5 +264,4 @@ EventLogSchema.static(
 
 const EventLog = mongoose.model<IEventLog, IEventLogModel>('EventLog', EventLogSchema);
 
-const EventLog = mongoose.model<IEventLog, IEventLogModel>('EventLog', EventLogSchema);
 export default EventLog;

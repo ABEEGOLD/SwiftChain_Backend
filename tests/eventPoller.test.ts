@@ -13,7 +13,11 @@ import { nativeToScVal, rpc as StellarRpc, xdr } from '@stellar/stellar-sdk';
 import EventLog from '../src/models/EventLog';
 import { IndexerStatus } from '../src/models/IndexerStatus';
 import logger from '../src/config/logger';
-import { EventPoller, EventSubscription } from '../src/services/eventPoller';
+import {
+  computeJitteredInterval,
+  EventPoller,
+  EventSubscription,
+} from '../src/services/eventPoller';
 import type {
   ISorobanRpcClient,
   SorobanGetEventsRequest,
@@ -53,7 +57,13 @@ afterAll(async () => {
 
 /** A contract event shaped like the SDK's parsed `getEvents` response. */
 const buildEvent = (
-  overrides: Partial<{ id: string; ledger: number; txHash: string; topic: string }> = {},
+  overrides: Partial<{
+    id: string;
+    ledger: number;
+    txHash: string;
+    topic: string;
+    entityId: string;
+  }> = {},
 ): StellarRpc.Api.EventResponse => {
   const ledger = overrides.ledger ?? 101;
   const id = overrides.id ?? `event-${ledger}`;
@@ -66,7 +76,7 @@ const buildEvent = (
     txHash: overrides.txHash ?? `tx-${id}`,
     topic: [
       xdr.ScVal.scvSymbol(overrides.topic ?? FUNDED_TOPIC),
-      nativeToScVal(`delivery-${ledger}`, { type: 'string' }),
+      nativeToScVal(overrides.entityId ?? `delivery-${ledger}`, { type: 'string' }),
     ],
     value: nativeToScVal({
       amount: 100n,
@@ -125,6 +135,7 @@ const createPoller = (
   handle: EventSubscription['handle'],
   pageSize = 100,
   jitterRatio?: number,
+  validatePayloads?: boolean,
 ): EventPoller =>
   new EventPoller({
     rpc,
@@ -134,6 +145,7 @@ const createPoller = (
     intervalMs: 60_000,
     jitterRatio,
     pageSize,
+    validatePayloads,
   });
 
 const setCheckpoint = async (lastProcessedLedger: number): Promise<void> => {
@@ -157,7 +169,7 @@ describe('EventPoller', () => {
       await setCheckpoint(100);
       const events = [
         buildEvent({ ledger: 101, txHash: 'tx-1' }),
-        buildEvent({ ledger: 103, txHash: 'tx-2' }),
+        buildEvent({ ledger: 103, txHash: 'tx-2', entityId: 'delivery-101' }),
       ];
       const { rpc } = createFakeRpc(105, events);
       const handle = jest.fn().mockResolvedValue(undefined);
@@ -476,7 +488,7 @@ describe('EventPoller', () => {
       deliveryId: number,
     ): StellarRpc.Api.EventResponse => {
       const event = buildEvent({ ledger, txHash });
-      event.topic.push(xdr.ScVal.scvU64(xdr.Uint64.fromString(String(deliveryId))));
+      event.topic[1] = nativeToScVal(String(deliveryId), { type: 'string' });
       return event;
     };
 
@@ -563,9 +575,17 @@ describe('EventPoller', () => {
 
     it('logs an event without an entity topic with a null entityId', async () => {
       await setCheckpoint(100);
-      const { rpc } = createFakeRpc(105, [buildEvent({ ledger: 101, txHash: 'tx-1' })]);
+      const event = buildEvent({ ledger: 101, txHash: 'tx-1' });
+      event.topic = [event.topic[0]];
+      const { rpc } = createFakeRpc(105, [event]);
 
-      await createPoller(rpc, jest.fn().mockRejectedValue(new Error('boom'))).pollOnce();
+      await createPoller(
+        rpc,
+        jest.fn().mockRejectedValue(new Error('boom')),
+        100,
+        undefined,
+        false,
+      ).pollOnce();
 
       expect(logLines('error', '[EventPoller] Handler failed')).toEqual([
         expect.objectContaining({ ledgerSeq: 101, entityId: null }),

@@ -10,8 +10,13 @@ import {
 import { escrowRepository, EscrowRepository } from '../repositories/EscrowRepository';
 import { deliveryRepository, DeliveryRepository } from '../repositories/DeliveryRepository';
 import type { IDelivery } from '../models/Delivery';
+import {
+  indexerStatusRepository,
+  IndexerStatusRepository,
+} from '../repositories/IndexerStatusRepository';
 import type { ISorobanRpcClient } from './providers/sorobanRpcClient';
 import { defaultSorobanRpcClient } from './providers/adapters';
+import { stellarConfig } from '../config/stellar';
 import env from '../config/env';
 import AppError from '../utils/AppError';
 
@@ -31,6 +36,7 @@ export class EscrowVerificationService {
   constructor(
     private readonly escrows: EscrowRepository = escrowRepository,
     private readonly deliveries: DeliveryRepository = deliveryRepository,
+    private readonly indexerStatuses: IndexerStatusRepository = indexerStatusRepository,
     private readonly rpcClient: Pick<
       ISorobanRpcClient,
       'getLatestLedger'
@@ -84,6 +90,17 @@ export class EscrowVerificationService {
       );
     }
     return this.serializeAtLedger(input.escrow, input.latestLedger);
+  }
+
+  async isLedgerStale(escrow: IEscrow, latestLedger: number): Promise<boolean> {
+    const checkpoint = await this.indexerStatuses.findByNetwork(stellarConfig.network);
+    const proofLedger = this.selectProofTransaction(escrow)?.ledger ?? escrow.lastSyncedLedger ?? 0;
+    const latestKnownLedger = Math.max(
+      checkpoint?.lastProcessedLedger ?? 0,
+      escrow.lastSyncedLedger ?? 0,
+      proofLedger,
+    );
+    return latestLedger < latestKnownLedger;
   }
 
   private async getForEscrow(
@@ -144,7 +161,7 @@ export class EscrowVerificationService {
   ): Promise<EscrowVerificationResponse> {
     const selectedTransaction = this.selectProofTransaction(escrow);
     const proofLedger = selectedTransaction?.ledger ?? escrow.lastSyncedLedger ?? null;
-    const stale = false;
+    const stale = await this.isLedgerStale(escrow, latestLedger);
     const verifiedAt = this.now().toISOString();
     const assetCode = escrow.assetCode ?? escrow.asset;
 

@@ -170,6 +170,7 @@ describe('EventCorrelationService & APIs (#334)', () => {
       ],
       intervalMs: 60_000,
       pageSize: 100,
+      validatePayloads: false,
     });
 
     const summary = await poller.pollOnce();
