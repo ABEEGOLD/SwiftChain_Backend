@@ -116,16 +116,14 @@ describe('WebhookService - Versioning and Batching (Issue #243)', () => {
         },
       } as unknown as IDelivery;
 
-      await webhookService.dispatchHandoffEvent(
-        delivery,
-        WebhookEvent.HANDOFF_VERIFIED,
-        { proofReference: 'proof-content-hash', verificationReference: 'handoff-hash' },
-      );
-      await webhookService.dispatchHandoffEvent(
-        delivery,
-        WebhookEvent.HANDOFF_FAILED,
-        { reason: 'QR token has expired', proofReference: 'proof-content-hash' },
-      );
+      await webhookService.dispatchHandoffEvent(delivery, WebhookEvent.HANDOFF_VERIFIED, {
+        proofReference: 'proof-content-hash',
+        verificationReference: 'handoff-hash',
+      });
+      await webhookService.dispatchHandoffEvent(delivery, WebhookEvent.HANDOFF_FAILED, {
+        reason: 'QR token has expired',
+        proofReference: 'proof-content-hash',
+      });
 
       expect(mockedAxios.post).toHaveBeenCalledTimes(2);
       expect(verifiedWebhook.webhook._id).toBeDefined();
@@ -134,7 +132,9 @@ describe('WebhookService - Versioning and Batching (Issue #243)', () => {
       const firstPayload = mockedAxios.post.mock.calls[0][1] as Record<string, unknown>;
       const secondPayload = mockedAxios.post.mock.calls[1][1] as Record<string, unknown>;
       expect(firstPayload.event).toBe(WebhookEvent.HANDOFF_VERIFIED);
-      expect((firstPayload.data as Record<string, unknown>).proofReference).toBe('proof-content-hash');
+      expect((firstPayload.data as Record<string, unknown>).proofReference).toBe(
+        'proof-content-hash',
+      );
       expect(secondPayload.event).toBe(WebhookEvent.HANDOFF_FAILED);
       expect((secondPayload.data as Record<string, unknown>).reason).toBe('QR token has expired');
     });

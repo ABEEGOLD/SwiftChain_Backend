@@ -3,7 +3,11 @@ import { StatusCodes } from 'http-status-codes';
 import { sendSuccess } from '../utils/responseWrapper';
 import handoffService from '../services/handoffService';
 
-export async function verifyHandoffQr(req: Request, res: Response, next: NextFunction): Promise<void> {
+export async function verifyHandoffQr(
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> {
   const token = typeof req.body?.token === 'string' ? req.body.token : '';
   const deliveryId = req.params.id;
   const device = String(req.headers['user-agent'] ?? '').slice(0, 512);

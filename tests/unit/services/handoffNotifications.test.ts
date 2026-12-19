@@ -37,10 +37,7 @@ describe('handoff notification recipients and payload', () => {
       findOrCreateByUserId: jest.fn(async (userId: Types.ObjectId | string) => ({
         user: new Types.ObjectId(String(userId)),
         pushEnabled: true,
-        enabledEvents: [
-          NotificationEvent.HANDOFF_VERIFIED,
-          NotificationEvent.HANDOFF_FAILED,
-        ],
+        enabledEvents: [NotificationEvent.HANDOFF_VERIFIED, NotificationEvent.HANDOFF_FAILED],
         devices: [{ token: `token-${String(userId)}`, platform: 'web', lastSeenAt: new Date() }],
       })),
       pruneTokens: jest.fn().mockResolvedValue(0),

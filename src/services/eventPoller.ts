@@ -31,6 +31,10 @@ import { nextEventLogRetryAt } from '../utils/eventLogBackoff';
 import { computeEventHashFromRpcEvent } from '../utils/eventHash';
 import { handleEscrowFundedEvent } from '../indexer/escrowHandlers';
 import prometheusMetricsService from './prometheusMetricsService';
+import {
+  eventCorrelationService,
+  extractEntityFromRpcEvent,
+} from './eventCorrelationService';
 import type { ISorobanRpcClient, SorobanGetEventsRequest } from './providers/sorobanRpcClient';
 import { defaultSorobanRpcClient } from './providers/adapters';
 
@@ -522,20 +526,27 @@ export class EventPoller implements EventReplayer {
       return 'duplicates';
     }
 
-    if (!existing) {
-      try {
-        await EventLog.create({
-          eventType,
-          recordedHash,
-          payloadHash,
-        );
-      }
-      if (existing.status !== 'pending') return 'duplicates';
-    }
+    const payloadHash = computeEventPayloadHash(event);
+    const eventHash = computeEventHashFromRpcEvent(event, this.options.contractId);
+    const { event: record, replayed } = await EventLog.recordOrReplay({
+      eventType,
+      transactionHash,
+      ledgerSequence: event.ledger,
+      contractId: this.options.contractId,
+      eventHash,
+      eventData: {
+        eventId: event.id,
+        ledgerClosedAt: event.ledgerClosedAt,
+        payloadHash,
+      },
+      status: 'pending',
+      processedAt: null,
+    });
 
     if (replayed && record.status !== 'pending') return 'duplicates';
 
     try {
+      this.guardEventPayload(subscription, event);
       await handle(event);
       await EventLog.updateOne(
         { _id: record._id },
@@ -549,36 +560,19 @@ export class EventPoller implements EventReplayer {
           contractId: this.options.contractId,
           transactionHash,
           ledgerSequence: event.ledger,
-          contractId: this.options.contractId,
-          eventData: {
+          eventType,
+          eventHash,
+          eventLogId: record._id,
+          topic,
+          entityType: target.entityType,
+          entityId: target.entityId,
+          metadata: {
             eventId: event.id,
             ledgerClosedAt: event.ledgerClosedAt,
             payloadHash,
           },
-          status: 'pending',
         });
-      } catch (error) {
-        // A concurrent writer recorded the same event between our read and write.
-        if (isDuplicateKeyError(error)) {
-          indexerLog('debug', '[EventPoller] Duplicate event skipped', context, {
-            topic,
-            transactionHash,
-            recordedStatus: 'concurrent',
-          });
-          return 'duplicates';
-        }
-        throw error;
       }
-
-    indexerLog('debug', '[EventPoller] Dispatching event to handler', context, {
-      topic,
-      transactionHash,
-      resumed: existing !== null,
-    });
-
-    try {
-      await handle(event);
-      await EventLog.markAsProcessed(transactionHash, eventType);
       indexerLog('debug', '[EventPoller] Event processed', context, { topic, transactionHash });
       return 'processed';
     } catch (error) {
@@ -586,10 +580,12 @@ export class EventPoller implements EventReplayer {
       await EventLog.updateOne(
         { _id: record._id },
         {
-          status: 'failed',
-          errorMessage,
-          lastError: errorMessage,
-          nextRetryAt: nextEventLogRetryAt(1),
+          $set: {
+            status: 'failed',
+            errorMessage,
+            lastError: errorMessage,
+            nextRetryAt: nextEventLogRetryAt(1),
+          },
         },
       );
       indexerLog('error', '[EventPoller] Handler failed', context, {

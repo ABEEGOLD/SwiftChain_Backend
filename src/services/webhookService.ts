@@ -688,14 +688,13 @@ export class WebhookService {
         verificationReference:
           details.verificationReference ?? delivery.handoffTokenUsedAt?.toISOString(),
         handoffTokenHash: delivery.handoffTokenHash,
-        proofOfDelivery:
-          delivery.proofOfDelivery
-            ? {
-                contentHash: delivery.proofOfDelivery.contentHash,
-                imageUrl: delivery.proofOfDelivery.imageUrl,
-                signedPayload: delivery.proofOfDelivery.signedPayload,
-              }
-            : undefined,
+        proofOfDelivery: delivery.proofOfDelivery
+          ? {
+              contentHash: delivery.proofOfDelivery.contentHash,
+              imageUrl: delivery.proofOfDelivery.imageUrl,
+              signedPayload: delivery.proofOfDelivery.signedPayload,
+            }
+          : undefined,
       },
     };
   }

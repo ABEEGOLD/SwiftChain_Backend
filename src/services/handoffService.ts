@@ -33,85 +33,76 @@ export class HandoffService {
     }
 
     let outcome: HandoffAuditOutcome = 'invalid';
+    let decoded;
     try {
-      let decoded;
-      try {
-        decoded = verifyQrToken(token);
-      } catch (error) {
-        outcome = error instanceof Error && error.message.includes('expired') ? 'expired' : 'invalid';
-        await this.recordFailure(deliveryId, token, outcome, device, ip, actorId);
-        throw new AppError(
-          outcome === 'expired' ? 'QR token has expired' : 'QR token is invalid',
-          StatusCodes.BAD_REQUEST,
-        );
-      }
-
-      if (decoded.deliveryId !== deliveryId) {
-        await this.recordFailure(
-          deliveryId,
-          token,
-          'invalid',
-          device,
-          ip,
-          actorId,
-          'QR token does not belong to this delivery',
-        );
-        throw new AppError(
-          'QR token does not belong to this delivery',
-          StatusCodes.BAD_REQUEST,
-        );
-      }
-
-      const delivery = await Delivery.findOneAndUpdate(
-        {
-          _id: deliveryId,
-          status: DeliveryStatus.IN_PROGRESS,
-          handoffTokenHash: hashQrToken(token),
-          handoffTokenExpiresAt: { $gt: new Date() },
-          handoffTokenUsedAt: { $exists: false },
-        },
-        { $set: { handoffTokenUsedAt: new Date() } },
-        { new: true, runValidators: true },
-      ).lean();
-
-      if (!delivery) {
-        outcome = 'reused';
-        await this.recordFailure(
-          deliveryId,
-          token,
-          outcome,
-          device,
-          ip,
-          actorId,
-          'QR token is expired or already used',
-        );
-        throw new AppError(
-          'QR token is expired or already used',
-          StatusCodes.CONFLICT,
-        );
-      }
-
-      await this.recordAudit(deliveryId, token, 'verified', device, ip, actorId);
-
-      const proofReference =
-        delivery.proofOfDelivery?.contentHash ??
-        delivery.proofOfDelivery?.imageUrl ??
-        delivery.handoffTokenHash ??
-        deliveryId;
-      const verificationReference = delivery.handoffTokenUsedAt?.toISOString() ?? new Date().toISOString();
-
-      await this.notifySuccess(delivery, proofReference, verificationReference);
-
-      return {
-        verified: true,
-        deliveryId,
-        expiresAt: decoded.expiresAt,
-        proofReference,
-        verificationReference,
-      };
+      decoded = verifyQrToken(token);
     } catch (error) {
-      throw error;
+      outcome = error instanceof Error && error.message.includes('expired') ? 'expired' : 'invalid';
+      await this.recordFailure(deliveryId, token, outcome, device, ip, actorId);
+      throw new AppError(
+        outcome === 'expired' ? 'QR token has expired' : 'QR token is invalid',
+        StatusCodes.BAD_REQUEST,
+      );
     }
+
+    if (decoded.deliveryId !== deliveryId) {
+      await this.recordFailure(
+        deliveryId,
+        token,
+        'invalid',
+        device,
+        ip,
+        actorId,
+        'QR token does not belong to this delivery',
+      );
+      throw new AppError('QR token does not belong to this delivery', StatusCodes.BAD_REQUEST);
+    }
+
+    const delivery = await Delivery.findOneAndUpdate(
+      {
+        _id: deliveryId,
+        status: DeliveryStatus.IN_PROGRESS,
+        handoffTokenHash: hashQrToken(token),
+        handoffTokenExpiresAt: { $gt: new Date() },
+        handoffTokenUsedAt: { $exists: false },
+      },
+      { $set: { handoffTokenUsedAt: new Date() } },
+      { new: true, runValidators: true },
+    ).lean();
+
+    if (!delivery) {
+      outcome = 'reused';
+      await this.recordFailure(
+        deliveryId,
+        token,
+        outcome,
+        device,
+        ip,
+        actorId,
+        'QR token is expired or already used',
+      );
+      throw new AppError('QR token is expired or already used', StatusCodes.CONFLICT);
+    }
+
+    await this.recordAudit(deliveryId, token, 'verified', device, ip, actorId);
+
+    const proofReference =
+      delivery.proofOfDelivery?.contentHash ??
+      delivery.proofOfDelivery?.imageUrl ??
+      delivery.handoffTokenHash ??
+      deliveryId;
+    const verificationReference =
+      delivery.handoffTokenUsedAt?.toISOString() ?? new Date().toISOString();
+
+    await this.notifySuccess(delivery, proofReference, verificationReference);
+
+    return {
+      verified: true,
+      deliveryId,
+      expiresAt: new Date(decoded.expiresAt).toISOString(),
+      proofReference,
+      verificationReference,
+    };
   }
 
   private async recordFailure(
@@ -183,11 +174,10 @@ export class HandoffService {
 
     await Promise.allSettled([
       notificationService.notifyHandoffVerified(delivery),
-      webhookService.dispatchHandoffEvent(
-        delivery,
-        WebhookEvent.HANDOFF_VERIFIED,
-        { proofReference, verificationReference },
-      ),
+      webhookService.dispatchHandoffEvent(delivery, WebhookEvent.HANDOFF_VERIFIED, {
+        proofReference,
+        verificationReference,
+      }),
     ]);
   }
 
@@ -210,11 +200,10 @@ export class HandoffService {
 
     await Promise.allSettled([
       notificationService.notifyHandoffFailed(delivery, reason),
-      webhookService.dispatchHandoffEvent(
-        delivery,
-        WebhookEvent.HANDOFF_FAILED,
-        { reason, proofReference },
-      ),
+      webhookService.dispatchHandoffEvent(delivery, WebhookEvent.HANDOFF_FAILED, {
+        reason,
+        proofReference,
+      }),
     ]);
   }
 }

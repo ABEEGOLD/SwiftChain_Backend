@@ -461,8 +461,9 @@ export class NotificationService {
       }
     } catch (error) {
       logger.warn(
-        `[NotificationService] Fleet recipient lookup failed for delivery=${String(delivery._id)}: ` +
-          (error instanceof Error ? error.message : 'Unknown error'),
+        `[NotificationService] Fleet recipient lookup failed for delivery=${String(
+          delivery._id,
+        )}: ` + (error instanceof Error ? error.message : 'Unknown error'),
       );
     }
 
