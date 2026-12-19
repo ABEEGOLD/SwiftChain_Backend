@@ -30,12 +30,8 @@ import { entityIdFromEvent, indexerLog } from '../utils/indexerLog';
 import { nextEventLogRetryAt } from '../utils/eventLogBackoff';
 import { computeEventHashFromRpcEvent } from '../utils/eventHash';
 import { handleEscrowFundedEvent } from '../indexer/escrowHandlers';
-import prometheusMetricsService from './prometheusMetricsService';
-import {
-  eventCorrelationService,
-  extractEntityFromRpcEvent,
-} from './eventCorrelationService';
-import type { ISorobanRpcClient, SorobanGetEventsRequest } from './providers/sorobanRpcClient';
+import { eventCorrelationService, extractEntityFromRpcEvent } from './eventCorrelationService';
+import type { SorobanGetEventsRequest } from './providers/sorobanRpcClient';
 import { defaultSorobanRpcClient } from './providers/adapters';
 
 export async function resolveStartLedger(): Promise<number> {
@@ -224,11 +220,6 @@ const DEFAULT_PAGE_SIZE = 100;
 
 /** Topic filter key as the RPC node expects it: the base64 XDR of the symbol. */
 const topicKey = (topic: string): string => xdr.ScVal.scvSymbol(topic).toXDR('base64');
-
-const isDuplicateKeyError = (error: unknown): boolean =>
-  typeof error === 'object' &&
-  error !== null &&
-  (error as { code?: number }).code === DUPLICATE_KEY_ERROR_CODE;
 
 /** Raised when a late replay reuses a recorded event key with a mutated payload. */
 export class ConflictingEventReplayError extends Error {
