@@ -30,3 +30,31 @@ export async function verifyHandoffQr(
     next(error);
   }
 }
+
+export async function getHandoffStatus(
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> {
+  const deliveryId = req.params.id;
+  const user = (req as Request & { user?: { _id?: unknown; role?: string } }).user;
+  const userId = user?._id != null ? String(user._id) : '';
+  const role = typeof user?.role === 'string' ? user.role : '';
+
+  try {
+    const result = await handoffService.getHandoffStatus(deliveryId, { userId, role });
+    if (result.httpStatus === StatusCodes.CONFLICT) {
+      res.status(StatusCodes.CONFLICT).json({
+        success: false,
+        data: result.data,
+        error: result.reason ?? 'Handoff token is unverified or lapsed',
+        message: result.reason ?? 'Handoff token is unverified or lapsed',
+      });
+      return;
+    }
+
+    sendSuccess(res, result.data, 'Handoff status retrieved', StatusCodes.OK);
+  } catch (error) {
+    next(error);
+  }
+}

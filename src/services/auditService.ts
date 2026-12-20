@@ -1,12 +1,21 @@
 import { Types } from 'mongoose';
 import AuditLog from '../models/AuditLog';
 
-export type HandoffAuditOutcome = 'verified' | 'invalid' | 'expired' | 'reused';
+export type HandoffAuditOutcome =
+  | 'verified'
+  | 'success'
+  | 'invalid'
+  | 'forged'
+  | 'expired'
+  | 'reused'
+  | 'malformed'
+  | 'network-failure';
 
 export interface HandoffScanInput {
   deliveryId?: string;
   token: string;
   outcome: HandoffAuditOutcome;
+  failureReason?: string;
   device?: string;
   ip?: string;
   actorId?: string;
@@ -32,6 +41,7 @@ export class AuditService {
       description: `Handoff scan ${input.outcome}`,
       meta: {
         tokenOutcome: input.outcome,
+        ...(input.failureReason ? { failureReason: input.failureReason } : {}),
         tokenHash: input.token,
         device: input.device?.slice(0, 512) ?? null,
         ip: input.ip?.slice(0, 64) ?? null,
@@ -77,7 +87,7 @@ export class AuditService {
   async countRepeatedFailures(deliveryId: string, ip?: string): Promise<number> {
     const query: Record<string, unknown> = {
       action: 'handoff.scan',
-      'meta.tokenOutcome': { $ne: 'verified' },
+      'meta.tokenOutcome': { $nin: ['verified', 'success'] },
     };
     if (Types.ObjectId.isValid(deliveryId)) {
       query.targetId = new Types.ObjectId(deliveryId);
