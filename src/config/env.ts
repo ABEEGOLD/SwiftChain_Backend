@@ -264,6 +264,16 @@ interface EnvConfig {
   PROOF_OF_DELIVERY_MAX_SIZE_MB: number;
   POD_ATTESTATION_SECRET: string;
 
+  // ── Recipient wallet receipt confirmation ──────────────────────────────────
+  /** Seconds a recipient-signed receipt timestamp remains valid. Default: 900 */
+  RECEIPT_SIGNATURE_TTL_SECONDS: number;
+  /** Future clock-skew tolerance (s) for recipient-signed timestamps. Default: 30 */
+  RECEIPT_SIGNATURE_MAX_FUTURE_SKEW_SECONDS: number;
+
+  // ── Evidence bundle attestation ────────────────────────────────────────────
+  /** Maximum proof items allowed in a single attestation bundle. Default: 50 */
+  BUNDLE_MAX_ITEMS: number;
+
   // ── Admin dashboard ──────────────────────────────────────────────────────
   /** TTL (s) of the Redis cache for aggregated admin dashboard metrics. Default: 60 */
   ADMIN_DASHBOARD_CACHE_TTL_SECONDS: number;
@@ -537,6 +547,15 @@ const envSchema = z.object({
   // ── Proof of delivery ──────────────────────────────────────────────────────
   PROOF_OF_DELIVERY_MAX_SIZE_MB: numeric(z.coerce.number().int().min(1).default(8)),
   POD_ATTESTATION_SECRET: z.string().trim().min(16).default('change_me_in_prod_change_me'),
+
+  // ── Recipient wallet receipt confirmation ──────────────────────────────────
+  RECEIPT_SIGNATURE_TTL_SECONDS: numeric(z.coerce.number().int().min(60).max(86400).default(900)),
+  RECEIPT_SIGNATURE_MAX_FUTURE_SKEW_SECONDS: numeric(
+    z.coerce.number().int().min(0).max(300).default(30),
+  ),
+
+  // ── Evidence bundle attestation ────────────────────────────────────────────
+  BUNDLE_MAX_ITEMS: numeric(z.coerce.number().int().min(1).max(500).default(50)),
 
   // ── Admin dashboard ──────────────────────────────────────────────────────
   /** TTL (s) of the Redis cache for aggregated admin dashboard metrics. Default: 60 */

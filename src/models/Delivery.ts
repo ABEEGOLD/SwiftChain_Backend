@@ -42,10 +42,17 @@ export interface IDelivery extends Document {
   estimatedDuration?: number;
   actualDuration?: number;
   proofOfDelivery?: IProofOfDelivery;
+  recipientReceipt?: IRecipientReceipt;
+  bundleAttestation?: IBundleAttestationRef;
   handoffTokenHash?: string;
   handoffTokenExpiresAt?: Date;
   handoffTokenRegeneratedAt?: Date;
   handoffTokenUsedAt?: Date;
+  handoffVerifiedAt?: Date;
+  handoffVerifiedTxHash?: string;
+  handoffProofHash?: string;
+  handoffVerifiedBy?: string;
+  completionOverride?: ICompletionOverride;
   isDeleted?: boolean;
   deletedAt?: Date | null;
   deletedBy?: string;
@@ -107,6 +114,47 @@ export interface IProofOfDelivery {
   };
 }
 
+/** Signature encoding accepted when verifying Stellar wallet messages. */
+export type ReceiptSignatureEncoding = 'raw' | 'sep53';
+
+/** Status of binding an off-chain proof record onto the Soroban contract. */
+export type OnChainAttestationStatus = 'pending' | 'submitted' | 'skipped' | 'failed';
+
+/** Cryptographically signed receipt confirmation produced by a recipient's Stellar wallet. */
+export interface IRecipientReceipt {
+  publicKey: string;
+  message: string;
+  signature: string;
+  encoding: ReceiptSignatureEncoding;
+  timestamp: Date;
+  verifiedAt: Date;
+  receiptHash: string;
+  onChainStatus: OnChainAttestationStatus;
+  onChainTxHash?: string;
+  onChainLedger?: number;
+  onChainError?: string;
+}
+
+/** Summary reference stamped onto pooled deliveries when attested as part of a bundle. */
+export interface IBundleAttestationRef {
+  bundleId: string;
+  poolId?: string;
+  bundleHash: string;
+  itemCount: number;
+  attestedAt: Date;
+  verified: boolean;
+  onChainStatus: OnChainAttestationStatus;
+  onChainTxHash?: string;
+  onChainLedger?: number;
+}
+
+/** Audit metadata stamped onto a delivery completed via admin proof-gate override. */
+export interface ICompletionOverride {
+  adminId: string;
+  reason: string;
+  overriddenAt: Date;
+}
+
 const DeliverySchema = new Schema<IDelivery>(
   {
     deliveryId: { type: String, unique: true, sparse: true },
@@ -147,10 +195,17 @@ const DeliverySchema = new Schema<IDelivery>(
     estimatedDuration: { type: Number },
     actualDuration: { type: Number },
     proofOfDelivery: { type: Schema.Types.Mixed },
+    recipientReceipt: { type: Schema.Types.Mixed },
+    bundleAttestation: { type: Schema.Types.Mixed },
     handoffTokenHash: { type: String, select: false },
     handoffTokenExpiresAt: { type: Date, select: false },
     handoffTokenRegeneratedAt: { type: Date, select: false },
     handoffTokenUsedAt: { type: Date, select: false },
+    handoffVerifiedAt: { type: Date },
+    handoffVerifiedTxHash: { type: String },
+    handoffProofHash: { type: String },
+    handoffVerifiedBy: { type: String },
+    completionOverride: { type: Schema.Types.Mixed },
     isDeleted: { type: Boolean, default: false },
     deletedAt: { type: Date, default: null },
     deletedBy: { type: String },

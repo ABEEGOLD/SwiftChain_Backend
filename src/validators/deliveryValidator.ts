@@ -75,8 +75,38 @@ export const updateDeliverySchema = z
  */
 export const updateDeliveryStatusSchema = z.object({
   status: z.enum(['pending', 'funded', 'assigned', 'in_progress', 'completed', 'cancelled']),
+  adminOverride: z.boolean().optional(),
+  overrideReason: z.string().trim().min(1, 'overrideReason cannot be empty').optional(),
 });
 
 export const assignDriverSchema = z.object({
   driverId: z.string().min(1, 'driverId is required').trim(),
+});
+
+export const confirmReceiptSchema = z.object({
+  publicKey: z.string().trim().min(56, 'A valid Stellar public key is required'),
+  timestamp: z.union([z.string().trim().min(1), z.number().finite()]),
+  signature: z.string().trim().min(1, 'Wallet signature is required'),
+  message: z.string().min(1).optional(),
+  submitOnChain: z.boolean().optional(),
+});
+
+export const bundleProofItemSchema = z.object({
+  itemId: z.string().trim().min(1, 'itemId is required'),
+  deliveryId: z.string().trim().min(1).optional(),
+  contentHash: z
+    .string()
+    .trim()
+    .regex(/^[a-f0-9]{64}$/i, 'contentHash must be a 64-character hexadecimal SHA-256 hash'),
+  kind: z.enum(['photo', 'handoff_qr', 'wallet_receipt', 'document']),
+  label: z.string().trim().max(200).optional(),
+  metadata: z.record(z.string(), z.unknown()).optional(),
+});
+
+export const attestBundleSchema = z.object({
+  poolId: z.string().trim().min(1).optional(),
+  deliveryIds: z.array(z.string().trim().min(1)).optional(),
+  items: z.array(bundleProofItemSchema).min(1, 'At least one proof item is required'),
+  metadata: z.record(z.string(), z.unknown()).optional(),
+  submitOnChain: z.boolean().optional(),
 });

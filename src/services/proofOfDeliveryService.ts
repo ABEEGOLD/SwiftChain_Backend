@@ -176,22 +176,52 @@ export class ProofOfDeliveryService {
 
   /**
    * Guard used before a delivery is marked completed or its escrow is
-   * released: throws unless proof of delivery is on record.
+   * released: throws unless a verified completion proof is on record.
    *
-   * @throws {AppError} 422 — no proof of delivery on record.
+   * Accepted proof paths:
+   *  1. Manual / photographic proof-of-delivery upload (`proofOfDelivery`).
+   *  2. Verified QR handoff (`handoffTokenUsedAt`).
+   *  3. Verified recipient Stellar wallet receipt (`recipientReceipt.verifiedAt`).
+   *  4. Verified evidence bundle attestation (`bundleAttestation.verified === true`).
+   *
+   * @throws {AppError} 400 — malformed delivery id.
+   * @throws {AppError} 422 — no verified completion proof on record.
    */
   async assertProofOfDeliveryExists(deliveryId: string): Promise<void> {
     if (!Types.ObjectId.isValid(deliveryId)) {
       throw new AppError('Invalid delivery ID format.', StatusCodes.BAD_REQUEST);
     }
 
-    const delivery = await Delivery.findById(deliveryId).select('proofOfDelivery');
-    if (!delivery?.proofOfDelivery) {
+    const delivery = await Delivery.findById(deliveryId).select(
+      'proofOfDelivery recipientReceipt bundleAttestation +handoffTokenUsedAt',
+    );
+    if (!delivery) {
       throw new AppError(
-        'Proof of delivery is required before this delivery can be completed or its escrow released.',
+        'Proof of delivery is required before this delivery can be completed or its escrow released. Reason: delivery not found.',
         StatusCodes.UNPROCESSABLE_ENTITY,
       );
     }
+
+    const hasPhotoProof = Boolean(delivery.proofOfDelivery);
+    const hasVerifiedQrHandoff = Boolean(delivery.handoffTokenUsedAt);
+    const hasVerifiedWalletReceipt = Boolean(delivery.recipientReceipt?.verifiedAt);
+    const hasVerifiedBundle = delivery.bundleAttestation?.verified === true;
+
+    if (hasPhotoProof || hasVerifiedQrHandoff || hasVerifiedWalletReceipt || hasVerifiedBundle) {
+      return;
+    }
+
+    const reason =
+      delivery.bundleAttestation && delivery.bundleAttestation.verified === false
+        ? 'bundle attestation is unverified or failed integrity checks'
+        : delivery.recipientReceipt && !delivery.recipientReceipt.verifiedAt
+          ? 'recipient wallet receipt signature has not been verified'
+          : 'no verified proof of delivery, QR handoff, wallet receipt, or bundle attestation is on record';
+
+    throw new AppError(
+      `Proof of delivery is required before this delivery can be completed or its escrow released. Reason: ${reason}.`,
+      StatusCodes.UNPROCESSABLE_ENTITY,
+    );
   }
 
   /**

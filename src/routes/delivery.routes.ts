@@ -6,6 +6,8 @@ import {
   createDeliverySchema,
   updateDeliverySchema,
   assignDriverSchema,
+  confirmReceiptSchema,
+  attestBundleSchema,
 } from '../validators/deliveryValidator';
 import authenticate from '../middleware/authenticate';
 import requireRole from '../middleware/requireRole';
@@ -137,6 +139,29 @@ router.get(
   '/archived',
   deliveryListQuery,
   deliveryController.listArchived.bind(deliveryController),
+);
+
+/**
+ * Multi-package / pooled delivery evidence bundle attestation routes (#390).
+ * Registered before `/:id` so literal `/bundles` is never treated as a delivery id.
+ */
+router.post(
+  '/bundles/attest',
+  authenticate,
+  validateRequest({ body: attestBundleSchema }),
+  deliveryController.attestBundle.bind(deliveryController),
+);
+
+router.get(
+  '/bundles/:bundleId',
+  authenticate,
+  deliveryController.getBundle.bind(deliveryController),
+);
+
+router.get(
+  '/bundles/:bundleId/verify',
+  authenticate,
+  deliveryController.verifyBundle.bind(deliveryController),
 );
 
 /**
@@ -406,5 +431,21 @@ router.get(
 );
 
 router.post('/:id/handoff/verify', authenticate, verifyHandoffQr);
+
+/**
+ * Recipient wallet-signature receipt confirmation routes (#391).
+ */
+router.get(
+  '/:id/receipt/challenge',
+  authenticate,
+  deliveryController.getReceiptChallenge.bind(deliveryController),
+);
+
+router.post(
+  '/:id/receipt/confirm',
+  authenticate,
+  validateRequest({ body: confirmReceiptSchema }),
+  deliveryController.confirmReceipt.bind(deliveryController),
+);
 
 export default router;
