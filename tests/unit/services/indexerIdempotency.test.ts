@@ -358,6 +358,7 @@ describe('Indexer Event Re-delivery Idempotency (#340)', () => {
       ledger: 501,
       txHash: 'tx-reputation-1',
       topic: 'reputation_increased',
+      extraTopics: [nativeToScVal(driverId.toString(), { type: 'string' })],
       value: nativeToScVal({ driver_id: driverId.toString(), points: 25 }),
     });
 

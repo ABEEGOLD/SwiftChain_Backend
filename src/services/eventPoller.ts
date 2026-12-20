@@ -36,7 +36,11 @@ import { eventCorrelationService, extractEntityFromRpcEvent } from './eventCorre
 import type { SorobanGetEventsRequest } from './providers/sorobanRpcClient';
 import { defaultSorobanRpcClient } from './providers/adapters';
 import { contractAbiService } from './contractAbiService';
-import { getEventPayloadSchema, validateSorobanEventPayload } from '../validators/eventSchemas';
+import {
+  EventPayloadValidationError,
+  getEventPayloadSchema,
+  validateSorobanEventPayload,
+} from '../validators/eventSchemas';
 import type { EventFamily } from '../validators/eventSchemas';
 
 export async function resolveStartLedger(): Promise<number> {
@@ -532,6 +536,21 @@ export class EventPoller implements EventReplayer {
       };
 
       if (record.status !== 'pending') {
+        const prepared = uniqueEvents.get(key);
+        if (!prepared) {
+          throw new Error(`Missing prepared event data for transaction ${transactionHash}`);
+        }
+        const { payloadHash } = prepared;
+        const recordedPayloadHash = (record.eventData as { payloadHash?: string } | null)
+          ?.payloadHash;
+        if (recordedPayloadHash && recordedPayloadHash !== payloadHash) {
+          throw new ConflictingEventReplayError(
+            transactionHash,
+            eventType,
+            recordedPayloadHash,
+            payloadHash,
+          );
+        }
         indexerLog('debug', '[EventPoller] Duplicate event skipped', context, {
           topic,
           transactionHash,
@@ -565,6 +584,35 @@ export class EventPoller implements EventReplayer {
 
       try {
         this.guardEventPayload(subscription, event);
+      } catch (error) {
+        if (!(error instanceof EventPayloadValidationError)) {
+          throw error;
+        }
+        const errorMessage = error.message;
+        record.status = 'failed';
+        statusUpdates.set(key, {
+          _id: record._id,
+          update: {
+            status: 'failed',
+            errorMessage,
+            lastError: errorMessage,
+            nextRetryAt: nextEventLogRetryAt(1),
+          },
+        });
+        indexerLog(
+          'error',
+          '[EventPoller] Event payload validation failed — skipping handler dispatch',
+          context,
+          {
+            topic,
+            transactionHash,
+          },
+        );
+        outcomes.push('failed');
+        continue;
+      }
+
+      try {
         await handle(event);
 
         // Populate the event correlation index for tx/ledger -> off-chain entity lookups (#334).

@@ -16,6 +16,57 @@ const bearer = [{ bearerAuth: [] }];
 
 export const paths: swaggerJSDoc.Paths = {
   // ─── Deliveries (extensions) ────────────────────────────────────────────────
+  '/v1/deliveries/{id}/handoff/verify': {
+    post: {
+      tags: ['Deliveries'],
+      summary: 'Verify a delivery handoff QR code',
+      description: 'Verifies an authenticated handoff QR code for a delivery.',
+      security: bearer,
+      parameters: [
+        {
+          in: 'path',
+          name: 'id',
+          required: true,
+          schema: { type: 'string' },
+          description: 'Delivery ObjectId',
+        },
+      ],
+      requestBody: {
+        required: true,
+        content: {
+          'application/json': {
+            schema: {
+              type: 'object',
+              required: ['token'],
+              properties: {
+                token: { type: 'string' },
+              },
+            },
+          },
+        },
+      },
+      responses: {
+        200: {
+          description: 'Handoff token verified',
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                properties: {
+                  success: { type: 'boolean', example: true },
+                  message: { type: 'string', example: 'Handoff verified' },
+                  data: { type: 'object', additionalProperties: true },
+                },
+              },
+            },
+          },
+        },
+        400: { $ref: '#/components/responses/ValidationError' },
+        401: { $ref: '#/components/responses/Unauthorized' },
+        404: { $ref: '#/components/responses/NotFound' },
+      },
+    },
+  },
   '/v1/deliveries/{id}/eta': {
     get: {
       tags: ['Deliveries'],
