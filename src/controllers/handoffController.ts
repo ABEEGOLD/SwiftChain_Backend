@@ -6,7 +6,11 @@ import { hashQrToken, verifyQrToken } from '../utils/qrToken';
 import AppError from '../utils/AppError';
 import { sendSuccess } from '../utils/responseWrapper';
 
-export async function verifyHandoffQr(req: Request, res: Response, next: NextFunction): Promise<void> {
+export async function verifyHandoffQr(
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> {
   const token = typeof req.body?.token === 'string' ? req.body.token : '';
   const deliveryId = req.params.id;
   const device = String(req.headers['user-agent'] ?? '').slice(0, 512);
@@ -19,13 +23,25 @@ export async function verifyHandoffQr(req: Request, res: Response, next: NextFun
       decoded = verifyQrToken(token);
     } catch (error) {
       outcome = error instanceof Error && error.message.includes('expired') ? 'expired' : 'invalid';
-      await auditService.recordHandoffScan({ deliveryId, token: hashQrToken(token), outcome, device, ip });
+      await auditService.recordHandoffScan({
+        deliveryId,
+        token: hashQrToken(token),
+        outcome,
+        device,
+        ip,
+      });
       await auditService.flushHandoffScans();
       throw error;
     }
 
     if (decoded.deliveryId !== deliveryId) {
-      await auditService.recordHandoffScan({ deliveryId, token: hashQrToken(token), outcome: 'invalid', device, ip });
+      await auditService.recordHandoffScan({
+        deliveryId,
+        token: hashQrToken(token),
+        outcome: 'invalid',
+        device,
+        ip,
+      });
       await auditService.flushHandoffScans();
       throw new AppError('QR token does not belong to this delivery', StatusCodes.BAD_REQUEST);
     }
@@ -44,14 +60,31 @@ export async function verifyHandoffQr(req: Request, res: Response, next: NextFun
 
     if (!delivery) {
       outcome = 'reused';
-      await auditService.recordHandoffScan({ deliveryId, token: hashQrToken(token), outcome, device, ip });
+      await auditService.recordHandoffScan({
+        deliveryId,
+        token: hashQrToken(token),
+        outcome,
+        device,
+        ip,
+      });
       await auditService.flushHandoffScans();
       throw new AppError('QR token is expired or already used', StatusCodes.CONFLICT);
     }
 
-    await auditService.recordHandoffScan({ deliveryId, token: hashQrToken(token), outcome: 'verified', device, ip });
+    await auditService.recordHandoffScan({
+      deliveryId,
+      token: hashQrToken(token),
+      outcome: 'verified',
+      device,
+      ip,
+    });
     await auditService.flushHandoffScans();
-    sendSuccess(res, { verified: true, deliveryId, expiresAt: decoded.expiresAt }, 'Handoff verified', StatusCodes.OK);
+    sendSuccess(
+      res,
+      { verified: true, deliveryId, expiresAt: decoded.expiresAt },
+      'Handoff verified',
+      StatusCodes.OK,
+    );
   } catch (error) {
     next(error);
   }

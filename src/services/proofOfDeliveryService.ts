@@ -210,7 +210,9 @@ export class ProofOfDeliveryService {
       .digest('hex');
     const actual = Buffer.from(proof.signedPayload.signature, 'hex');
     const expectedBuffer = Buffer.from(expected, 'hex');
-    return actual.length === expectedBuffer.length && crypto.timingSafeEqual(actual, expectedBuffer);
+    return (
+      actual.length === expectedBuffer.length && crypto.timingSafeEqual(actual, expectedBuffer)
+    );
   }
 }
 

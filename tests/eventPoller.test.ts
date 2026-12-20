@@ -13,7 +13,11 @@ import { nativeToScVal, rpc as StellarRpc, xdr } from '@stellar/stellar-sdk';
 import EventLog from '../src/models/EventLog';
 import { IndexerStatus } from '../src/models/IndexerStatus';
 import logger from '../src/config/logger';
-import { EventPoller, EventSubscription } from '../src/services/eventPoller';
+import {
+  computeJitteredInterval,
+  EventPoller,
+  EventSubscription,
+} from '../src/services/eventPoller';
 import type {
   ISorobanRpcClient,
   SorobanGetEventsRequest,
@@ -494,7 +498,7 @@ describe('EventPoller', () => {
           ledgerSeq: 101,
           eventType: 'escrow',
           contractId: CONTRACT_ID,
-          entityId: '42',
+          entityId: 'delivery-101',
           transactionHash: 'tx-1',
           error: 'settlement rejected',
         }),
@@ -514,7 +518,7 @@ describe('EventPoller', () => {
         ledgerSeq: 101,
         eventType: 'escrow',
         contractId: CONTRACT_ID,
-        entityId: '7',
+        entityId: 'delivery-101',
       };
       expect(logLines('debug', '[EventPoller] Dispatching event to handler')).toEqual([
         expect.objectContaining(context),
@@ -563,7 +567,15 @@ describe('EventPoller', () => {
 
     it('logs an event without an entity topic with a null entityId', async () => {
       await setCheckpoint(100);
-      const { rpc } = createFakeRpc(105, [buildEvent({ ledger: 101, txHash: 'tx-1' })]);
+      const event = buildEvent({ ledger: 101, txHash: 'tx-1' });
+      event.topic = [event.topic[0]];
+      event.value = nativeToScVal({
+        deliveryId: 'delivery-101',
+        amount: 100,
+        asset: 'XLM',
+        funded_by: 'GFUNDER123456',
+      });
+      const { rpc } = createFakeRpc(105, [event]);
 
       await createPoller(rpc, jest.fn().mockRejectedValue(new Error('boom'))).pollOnce();
 

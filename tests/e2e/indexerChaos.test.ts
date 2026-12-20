@@ -9,7 +9,7 @@
 
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
-import { rpc as StellarRpc, xdr } from '@stellar/stellar-sdk';
+import { nativeToScVal, rpc as StellarRpc, xdr } from '@stellar/stellar-sdk';
 import EventLog from '../../src/models/EventLog';
 import { IndexerStatus } from '../../src/models/IndexerStatus';
 import CircuitBreaker from 'opossum';
@@ -129,8 +129,8 @@ const makeEvent = (ledger: number, txHash: string): StellarRpc.Api.EventResponse
     ledgerClosedAt: '2026-11-25T00:00:00Z',
     contractId: CONTRACT_ID,
     txHash,
-    topic: [xdr.ScVal.scvSymbol(TOPIC)],
-    value: xdr.ScVal.scvVoid(),
+    topic: [xdr.ScVal.scvSymbol(TOPIC), nativeToScVal(`delivery-${ledger}`, { type: 'string' })],
+    value: nativeToScVal({ amount: 100, asset: 'XLM', funded_by: 'GFUNDER' }),
     inSuccessfulContractCall: true,
     pagingToken: `ev-${ledger}`,
   }) as unknown as StellarRpc.Api.EventResponse;
@@ -172,7 +172,10 @@ describe('Indexer RPC Chaos Tests (#326)', () => {
 
     // start() invokes runCycle() internally — timeout must be caught cleanly (no unhandledRejection)
     poller.start();
-    await new Promise((resolve) => setTimeout(resolve, 120));
+    const deadline = Date.now() + 10_000;
+    while (processed.length < 2 && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
     poller.stop();
 
     expect(processed).toEqual(['tx-101', 'tx-102']);
