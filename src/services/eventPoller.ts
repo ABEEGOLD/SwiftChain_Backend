@@ -39,7 +39,7 @@ import {
 } from '../validators/eventSchemas';
 import { contractAbiService } from './contractAbiService';
 import { eventCorrelationService, extractEntityFromRpcEvent } from './eventCorrelationService';
-import type { ISorobanRpcClient, SorobanGetEventsRequest } from './providers/sorobanRpcClient';
+import type { SorobanGetEventsRequest } from './providers/sorobanRpcClient';
 import { defaultSorobanRpcClient } from './providers/adapters';
 
 const DUPLICATE_KEY_ERROR_CODE = 11000;
