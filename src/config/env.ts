@@ -163,6 +163,12 @@ interface EnvConfig {
   SOROBAN_ESCROW_REFUND_FUNCTION: string;
   STELLAR_BASE_FEE: number;
   STELLAR_TRANSACTION_TIMEOUT_SECONDS: number;
+  SOROBAN_FEE_SAFETY_MULTIPLIER: number;
+  SOROBAN_FEE_MAX_STROOPS: number;
+  SOROBAN_FEE_ESCROW_LOCK_MULTIPLIER: number;
+  SOROBAN_FEE_CONTRACT_CALL_MULTIPLIER: number;
+  SOROBAN_FEE_CONTRACT_READ_MULTIPLIER: number;
+  SOROBAN_STATE_CACHE_TTL_MS: number;
   /**
    * Secret seed (`S...`) of the account that signs admin contract deploy/init
    * transactions. Optional; those endpoints return 503 without it.
@@ -263,6 +269,8 @@ interface EnvConfig {
   // ── Proof of delivery ──────────────────────────────────────────────────────
   PROOF_OF_DELIVERY_MAX_SIZE_MB: number;
   POD_ATTESTATION_SECRET: string;
+  POD_SHARE_TTL_SECONDS: number;
+  POD_SHARE_MAX_LINKS_PER_DELIVERY: number;
 
   // ── Admin dashboard ──────────────────────────────────────────────────────
   /** TTL (s) of the Redis cache for aggregated admin dashboard metrics. Default: 60 */
@@ -475,6 +483,12 @@ const envSchema = z.object({
   SOROBAN_ESCROW_REFUND_FUNCTION: z.string().trim().min(1).default('refund_escrow'),
   STELLAR_BASE_FEE: numeric(z.coerce.number().int().min(1).default(100)),
   STELLAR_TRANSACTION_TIMEOUT_SECONDS: numeric(z.coerce.number().int().min(1).default(300)),
+  SOROBAN_FEE_SAFETY_MULTIPLIER: numeric(z.coerce.number().min(1).default(2)),
+  SOROBAN_FEE_MAX_STROOPS: numeric(z.coerce.number().int().min(1).default(1_000_000)),
+  SOROBAN_FEE_ESCROW_LOCK_MULTIPLIER: numeric(z.coerce.number().min(1).default(3)),
+  SOROBAN_FEE_CONTRACT_CALL_MULTIPLIER: numeric(z.coerce.number().min(1).default(2)),
+  SOROBAN_FEE_CONTRACT_READ_MULTIPLIER: numeric(z.coerce.number().min(1).default(1)),
+  SOROBAN_STATE_CACHE_TTL_MS: numeric(z.coerce.number().int().min(0).default(5_000)),
   ADMIN_CONTRACT_DEPLOYER_SECRET: z.preprocess(blankToUndefined, z.string().trim().optional()),
 
   // ── Escrow indexer ─────────────────────────────────────────────────────────
@@ -537,6 +551,8 @@ const envSchema = z.object({
   // ── Proof of delivery ──────────────────────────────────────────────────────
   PROOF_OF_DELIVERY_MAX_SIZE_MB: numeric(z.coerce.number().int().min(1).default(8)),
   POD_ATTESTATION_SECRET: z.string().trim().min(16).default('change_me_in_prod_change_me'),
+  POD_SHARE_TTL_SECONDS: numeric(z.coerce.number().int().min(60).max(86400).default(3600)),
+  POD_SHARE_MAX_LINKS_PER_DELIVERY: numeric(z.coerce.number().int().min(1).max(100).default(5)),
 
   // ── Admin dashboard ──────────────────────────────────────────────────────
   /** TTL (s) of the Redis cache for aggregated admin dashboard metrics. Default: 60 */
