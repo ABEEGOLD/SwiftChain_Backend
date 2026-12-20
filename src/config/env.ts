@@ -162,6 +162,8 @@ interface EnvConfig {
   /** Escrow contract function invoked to refund funds. Default: refund_escrow */
   SOROBAN_ESCROW_REFUND_FUNCTION: string;
   STELLAR_BASE_FEE: number;
+  SOROBAN_FEE_MAX_STROOPS: number;
+  SOROBAN_STATE_CACHE_TTL_MS: number;
   STELLAR_TRANSACTION_TIMEOUT_SECONDS: number;
   /**
    * Secret seed (`S...`) of the account that signs admin contract deploy/init
@@ -484,6 +486,8 @@ const envSchema = z.object({
   SOROBAN_ESCROW_RELEASE_FUNCTION: z.string().trim().min(1).default('release_escrow'),
   SOROBAN_ESCROW_REFUND_FUNCTION: z.string().trim().min(1).default('refund_escrow'),
   STELLAR_BASE_FEE: numeric(z.coerce.number().int().min(1).default(100)),
+  SOROBAN_FEE_MAX_STROOPS: numeric(z.coerce.number().int().min(1).default(1_000_000)),
+  SOROBAN_STATE_CACHE_TTL_MS: numeric(z.coerce.number().int().min(100).default(30_000)),
   STELLAR_TRANSACTION_TIMEOUT_SECONDS: numeric(z.coerce.number().int().min(1).default(300)),
   ADMIN_CONTRACT_DEPLOYER_SECRET: z.preprocess(blankToUndefined, z.string().trim().optional()),
 

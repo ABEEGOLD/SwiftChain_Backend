@@ -13,7 +13,11 @@ import { nativeToScVal, rpc as StellarRpc, xdr } from '@stellar/stellar-sdk';
 import EventLog from '../src/models/EventLog';
 import { IndexerStatus } from '../src/models/IndexerStatus';
 import logger from '../src/config/logger';
-import { EventPoller, EventSubscription } from '../src/services/eventPoller';
+import {
+  computeJitteredInterval,
+  EventPoller,
+  EventSubscription,
+} from '../src/services/eventPoller';
 import type {
   ISorobanRpcClient,
   SorobanGetEventsRequest,

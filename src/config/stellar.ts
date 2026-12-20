@@ -37,6 +37,16 @@ export interface StellarConfig {
   escrowRefundFunction: string;
   /** Base fee (in stroops) used when building transactions. */
   baseFee: string;
+  /** Maximum estimated fee (in stroops) returned by fee estimation. */
+  sorobanFeeMaxStroops: number;
+  /** Safety multiplier applied during initial fee estimation. */
+  sorobanFeeSafetyMultiplier: number;
+  /** Per-operation multipliers applied during initial fee estimation. */
+  sorobanFeeMultipliers: {
+    escrowLock: number;
+    contractCall: number;
+    contractRead: number;
+  };
   /** Time-to-live for cached Soroban contract state entries. */
   sorobanStateCacheTtlMs: number;
   /** Validity window, in seconds, of generated unsigned transactions. */
@@ -135,6 +145,13 @@ function resolveStellarConfig(): StellarConfig {
     escrowRefundFunction: env.SOROBAN_ESCROW_REFUND_FUNCTION,
     // The SDK's transaction builder expects the fee as a string.
     baseFee: String(env.STELLAR_BASE_FEE),
+    sorobanFeeMaxStroops: env.SOROBAN_FEE_MAX_STROOPS,
+    sorobanFeeSafetyMultiplier: 2,
+    sorobanFeeMultipliers: {
+      escrowLock: 3,
+      contractCall: 2,
+      contractRead: 1,
+    },
     sorobanStateCacheTtlMs: env.SOROBAN_STATE_CACHE_TTL_MS,
     transactionTimeoutSeconds: env.STELLAR_TRANSACTION_TIMEOUT_SECONDS,
     // All public Stellar networks start at ledger 1.

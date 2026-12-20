@@ -94,6 +94,9 @@ export interface EventPollerOptions {
   contractId: string;
   subscriptions: EventSubscription[];
   intervalMs: number;
+  /** Fractional jitter applied to each poll interval, clamped to [0, 0.5]. */
+  jitterRatio?: number;
+  /** Events requested per `getEvents` page. */
   pageSize: number;
   /** Validate decoded payloads with Zod before handler dispatch. Default: true. */
   validatePayloads?: boolean;
@@ -161,6 +164,14 @@ export class ConflictingEventReplayError extends Error {
   }
 }
 
+/** Return `baseMs` jittered uniformly within `[baseMs * (1 - r), baseMs * (1 + r)]`. */
+export const computeJitteredInterval = (baseMs: number, ratio: number): number => {
+  const clamped = Math.min(0.5, Math.max(0, ratio));
+  if (clamped === 0) return baseMs;
+  const offset = (Math.random() * 2 - 1) * clamped;
+  return Math.round(baseMs * (1 + offset));
+};
+
 /** Deterministic SHA-256 fingerprint of a Soroban event's raw XDR topic + value. */
 export const computeEventPayloadHash = (event: StellarRpc.Api.EventResponse): string => {
   const hash = createHash('sha256');
@@ -200,6 +211,11 @@ export class EventPoller implements EventReplayer {
       contractIds: [options.contractId],
       topics: [[topicKey(subscription.topic), '*']],
     }));
+  }
+
+  /** Whether the polling timer is currently active. */
+  get isRunning(): boolean {
+    return this.timer !== null;
   }
 
   /** Begin polling on the configured interval. Idempotent. */
