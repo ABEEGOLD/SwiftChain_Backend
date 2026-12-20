@@ -113,8 +113,12 @@ describe('BundleAttestationService (#390)', () => {
     expect(verification.items.every((item) => item.status === 'verified')).toBe(true);
 
     // Pooled deliveries now pass the completion proof gate.
-    await expect(proofOfDeliveryService.assertProofOfDeliveryExists(String(d1._id))).resolves.toBeUndefined();
-    await expect(proofOfDeliveryService.assertProofOfDeliveryExists(String(d2._id))).resolves.toBeUndefined();
+    await expect(
+      proofOfDeliveryService.assertProofOfDeliveryExists(String(d1._id)),
+    ).resolves.toBeUndefined();
+    await expect(
+      proofOfDeliveryService.assertProofOfDeliveryExists(String(d2._id)),
+    ).resolves.toBeUndefined();
     await expect(service.assertBundleAttestedForDelivery(String(d1._id))).resolves.toMatchObject({
       valid: true,
     });
@@ -125,8 +129,18 @@ describe('BundleAttestationService (#390)', () => {
     const bundle = await service.attestBundle({
       poolId: 'pool-tamper',
       items: [
-        { itemId: 'item-1', deliveryId: String(d1._id), contentHash: sha256('orig-1'), kind: 'photo' },
-        { itemId: 'item-2', deliveryId: String(d1._id), contentHash: sha256('orig-2'), kind: 'document' },
+        {
+          itemId: 'item-1',
+          deliveryId: String(d1._id),
+          contentHash: sha256('orig-1'),
+          kind: 'photo',
+        },
+        {
+          itemId: 'item-2',
+          deliveryId: String(d1._id),
+          contentHash: sha256('orig-2'),
+          kind: 'document',
+        },
       ],
     });
 
@@ -225,7 +239,9 @@ describe('BundleAttestationService (#390)', () => {
 
     const persisted = await Delivery.findById(d1._id).lean();
     expect(persisted?.bundleAttestation?.verified).toBe(false);
-    await expect(proofOfDeliveryService.assertProofOfDeliveryExists(String(d1._id))).rejects.toMatchObject({
+    await expect(
+      proofOfDeliveryService.assertProofOfDeliveryExists(String(d1._id)),
+    ).rejects.toMatchObject({
       statusCode: StatusCodes.UNPROCESSABLE_ENTITY,
     });
   });

@@ -16,9 +16,7 @@ export class BundleAttestationRepository extends BaseRepository<IBundleAttestati
 
   /** Find the most recent bundle attestation covering a given delivery id. */
   async findLatestByDeliveryId(deliveryId: string): Promise<IBundleAttestation | null> {
-    return BundleAttestation.findOne({ deliveryIds: deliveryId })
-      .sort({ attestedAt: -1 })
-      .exec();
+    return BundleAttestation.findOne({ deliveryIds: deliveryId }).sort({ attestedAt: -1 }).exec();
   }
 
   /** List all bundle attestations associated with a pool id, newest first. */

@@ -23,16 +23,26 @@
 import { createHash } from 'crypto';
 import { rpc as StellarRpc, xdr } from '@stellar/stellar-sdk';
 import EventLog, { IEventLog } from '../models/EventLog';
-import { sorobanRpcClient, stellarConfig } from '../config/stellar';
-import { recordBatchWithCheckpoint } from './eventLogService';
+import { IndexerStatus } from '../models/IndexerStatus';
+import { escrowIndexerConfig } from '../config/escrow';
+import { stellarConfig } from '../config/stellar';
+import env from '../config/env';
 import logger from '../config/logger';
 import { entityIdFromEvent, indexerLog } from '../utils/indexerLog';
 import { nextEventLogRetryAt } from '../utils/eventLogBackoff';
 import { computeEventHashFromRpcEvent } from '../utils/eventHash';
 import { handleEscrowFundedEvent } from '../indexer/escrowHandlers';
-import prometheusMetricsService from './prometheusMetricsService';
+import {
+  EventFamily,
+  getEventPayloadSchema,
+  validateSorobanEventPayload,
+} from '../validators/eventSchemas';
+import { contractAbiService } from './contractAbiService';
+import { eventCorrelationService, extractEntityFromRpcEvent } from './eventCorrelationService';
 import type { ISorobanRpcClient, SorobanGetEventsRequest } from './providers/sorobanRpcClient';
 import { defaultSorobanRpcClient } from './providers/adapters';
+
+const DUPLICATE_KEY_ERROR_CODE = 11000;
 
 export async function resolveStartLedger(): Promise<number> {
   const lastFromEventLog = await EventLog.findOne(
@@ -62,88 +72,6 @@ export function compareEventOrder(
   return a.txHash.localeCompare(b.txHash);
 }
 
-export async function poll(): Promise<void> {
-  const startLedger = await resolveStartLedger();
-  const cappedBatchSize = Math.min(INDEXER_BATCH_LEDGERS, BATCH_LEDGER_CAP);
-  const endLedger = startLedger + cappedBatchSize - 1;
-  logger.info(
-    `[EventPoller] Polling ledger range ${startLedger}..${endLedger} (batch size ${cappedBatchSize})`,
-  );
-  const response = await sorobanRpcClient.getEvents({
-    startLedger,
-    endLedger,
-    filters: [
-      {
-        type: 'contract',
-        contractIds: [stellarConfig.escrowContractId ?? ''],
-        topics: [[xdr.ScVal.scvSymbol('escrow_funded').toXDR('base64'), '*']],
-      },
-    ],
-  });
-  if (response.events.length === 0) {
-    logger.info(
-      `[EventPoller] No events in ledger range ${startLedger}..${endLedger} — checkpoint unchanged`,
-    );
-    return;
-  }
-  const orderedEvents = response.events.sort(compareEventOrder);
-  const eventsToPersist = orderedEvents.map((event: StellarRpc.Api.EventResponse) => ({
-    eventType: 'escrow' as const,
-    transactionHash: event.txHash,
-    ledgerSequence: event.ledger,
-    contractId: undefined,
-    eventData: { topic: event.topic.map((t) => t.toXDR('base64')), value: event.value },
-    processedAt: null,
-    status: 'pending' as const,
-    errorMessage: null,
-    retries: 0,
-    lastError: null,
-    nextRetryAt: null,
-    deadLetteredAt: null,
-    createdAt: new Date(),
-    updatedAt: new Date(),
-  })) as unknown as IEventLog[];
-  const checkpointLedger = endLedger;
-  logger.info(
-    `[EventPoller] Persisting ${eventsToPersist.length} events and advancing checkpoint to ledger ${checkpointLedger}`,
-  );
-  await recordBatchWithCheckpoint(eventsToPersist, checkpointLedger);
-  logger.info(
-    `[EventPoller] Batch persisted and checkpoint advanced to ledger ${checkpointLedger}`,
-  );
-}
-
-export interface EventPollerHandle {
-  stop(): void;
-}
-
-export async function startEventPoller(): Promise<EventPollerHandle> {
-  logger.info('[EventPoller] Starting batch event poller');
-  let intervalId: ReturnType<typeof setInterval> | null = null;
-  const tick = async (): Promise<void> => {
-    try {
-      await poll();
-    } catch (error) {
-      logger.error('[EventPoller] Polling tick failed', { error });
-    }
-  };
-  await tick();
-  intervalId = setInterval(tick, 1000);
-  return {
-    stop(): void {
-      if (intervalId) {
-        clearInterval(intervalId);
-        intervalId = null;
-      }
-      logger.info('[EventPoller] Stopped polling');
-    },
-  };
-}
-
-export async function stopEventPoller(_handle: EventPollerHandle): Promise<void> {
-  _handle.stop();
-}
-
 export type IndexedEventType = 'delivery' | 'escrow' | 'dispute' | 'reputation' | 'milestone';
 
 export interface EventSubscription {
@@ -151,24 +79,6 @@ export interface EventSubscription {
   topic: string;
   handle: (event: StellarRpc.Api.EventResponse) => Promise<unknown>;
 }
-
-export interface EventReplayer {
-  replay(entry: {
-    eventType: string;
-    transactionHash: string;
-    ledgerSequence: number;
-    eventData: Record<string, unknown>;
-  }): Promise<void>;
-}
-
-export const getEventReplayer = (): EventReplayer | null => {
-  if (!stellarConfig.escrowContractId) return null;
-  return {
-    replay: async (): Promise<void> => {
-      throw new Error('Replay not implemented in batch poller');
-    },
-  };
-};
 
 export interface EventPollerOptions {
   rpc: {
@@ -505,6 +415,8 @@ export class EventPoller implements EventReplayer {
   ): Promise<EventOutcome> {
     const { eventType, handle, topic } = subscription;
     const transactionHash = event.txHash;
+    const eventHash = computeEventHashFromRpcEvent(event, this.options.contractId);
+    const payloadHash = computeEventPayloadHash(event);
     const context = {
       ledgerSeq: event.ledger,
       eventType,
@@ -512,30 +424,53 @@ export class EventPoller implements EventReplayer {
       entityId: entityIdFromEvent(event),
     };
 
-    const existing = await EventLog.findOne({ transactionHash, eventType }).lean();
-    if (existing && existing.status !== 'pending') {
+    let record: IEventLog;
+    let replayed: boolean;
+    try {
+      const result = await EventLog.recordOrReplay({
+        eventType,
+        transactionHash,
+        ledgerSequence: event.ledger,
+        contractId: this.options.contractId,
+        eventHash,
+        eventData: {
+          eventId: event.id,
+          ledgerClosedAt: event.ledgerClosedAt,
+          payloadHash,
+        },
+        status: 'pending',
+      });
+      record = result.event;
+      replayed = result.replayed;
+    } catch (error) {
+      if (isDuplicateKeyError(error)) {
+        indexerLog('debug', '[EventPoller] Duplicate event skipped', context, {
+          topic,
+          transactionHash,
+          recordedStatus: 'concurrent',
+        });
+        return 'duplicates';
+      }
+      throw error;
+    }
+
+    if (replayed && record.status !== 'pending') {
       indexerLog('debug', '[EventPoller] Duplicate event skipped', context, {
         topic,
         transactionHash,
-        recordedStatus: existing.status,
+        recordedStatus: record.status,
       });
       return 'duplicates';
     }
 
-    if (!existing) {
-      try {
-        await EventLog.create({
-          eventType,
-          recordedHash,
-          payloadHash,
-        );
-      }
-      if (existing.status !== 'pending') return 'duplicates';
-    }
-
-    if (replayed && record.status !== 'pending') return 'duplicates';
+    indexerLog('debug', '[EventPoller] Dispatching event to handler', context, {
+      topic,
+      transactionHash,
+      resumed: replayed,
+    });
 
     try {
+      this.guardEventPayload(subscription, event);
       await handle(event);
       await EventLog.updateOne(
         { _id: record._id },
@@ -549,36 +484,16 @@ export class EventPoller implements EventReplayer {
           contractId: this.options.contractId,
           transactionHash,
           ledgerSequence: event.ledger,
-          contractId: this.options.contractId,
-          eventData: {
-            eventId: event.id,
-            ledgerClosedAt: event.ledgerClosedAt,
-            payloadHash,
-          },
-          status: 'pending',
+          eventType,
+          eventHash,
+          eventLogId: record._id,
+          topic: target.topic ?? subscription.topic,
+          entityType: target.entityType,
+          entityId: target.entityId,
+          metadata: { eventId: event.id, ledgerClosedAt: event.ledgerClosedAt },
         });
-      } catch (error) {
-        // A concurrent writer recorded the same event between our read and write.
-        if (isDuplicateKeyError(error)) {
-          indexerLog('debug', '[EventPoller] Duplicate event skipped', context, {
-            topic,
-            transactionHash,
-            recordedStatus: 'concurrent',
-          });
-          return 'duplicates';
-        }
-        throw error;
       }
 
-    indexerLog('debug', '[EventPoller] Dispatching event to handler', context, {
-      topic,
-      transactionHash,
-      resumed: existing !== null,
-    });
-
-    try {
-      await handle(event);
-      await EventLog.markAsProcessed(transactionHash, eventType);
       indexerLog('debug', '[EventPoller] Event processed', context, { topic, transactionHash });
       return 'processed';
     } catch (error) {
@@ -586,10 +501,12 @@ export class EventPoller implements EventReplayer {
       await EventLog.updateOne(
         { _id: record._id },
         {
-          status: 'failed',
-          errorMessage,
-          lastError: errorMessage,
-          nextRetryAt: nextEventLogRetryAt(1),
+          $set: {
+            status: 'failed',
+            errorMessage,
+            lastError: errorMessage,
+            nextRetryAt: nextEventLogRetryAt(1),
+          },
         },
       );
       indexerLog('error', '[EventPoller] Handler failed', context, {
@@ -625,14 +542,6 @@ export class EventPoller implements EventReplayer {
     }
     return this.inFlight;
   }
-  async replay(_entry: {
-    eventType: string;
-    transactionHash: string;
-    ledgerSequence: number;
-    eventData: Record<string, unknown>;
-  }): Promise<void> {}
-  start(): void {}
-  stop(): void {}
 }
 
 // ─── Process-wide instance ─────────────────────────────────────────────────────

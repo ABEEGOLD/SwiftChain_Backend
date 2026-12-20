@@ -306,19 +306,24 @@ describe('DeliveryService completion-gating completeness (#389)', () => {
       DeliveryStatus.FUNDED,
       DeliveryStatus.ASSIGNED,
       DeliveryStatus.CANCELLED,
-    ])('rejects illegal transition %s -> COMPLETED with 400 even when proof exists', async (from) => {
-      const delivery = await createDelivery(from);
-      const id = String(delivery._id);
-      await attachManualPhotoProof(id);
+    ])(
+      'rejects illegal transition %s -> COMPLETED with 400 even when proof exists',
+      async (from) => {
+        const delivery = await createDelivery(from);
+        const id = String(delivery._id);
+        await attachManualPhotoProof(id);
 
-      await expect(service.updateStatus(id, DeliveryStatus.COMPLETED)).rejects.toMatchObject({
-        statusCode: StatusCodes.BAD_REQUEST,
-        message: expect.stringMatching(new RegExp(`Cannot transition a delivery from '${from}' to 'completed'`)),
-      });
+        await expect(service.updateStatus(id, DeliveryStatus.COMPLETED)).rejects.toMatchObject({
+          statusCode: StatusCodes.BAD_REQUEST,
+          message: expect.stringMatching(
+            new RegExp(`Cannot transition a delivery from '${from}' to 'completed'`),
+          ),
+        });
 
-      const persisted = await Delivery.findById(id).lean();
-      expect(persisted?.status).toBe(from);
-    });
+        const persisted = await Delivery.findById(id).lean();
+        expect(persisted?.status).toBe(from);
+      },
+    );
 
     it('rejects COMPLETED -> COMPLETED with 409 conflict', async () => {
       const delivery = await createDelivery(DeliveryStatus.COMPLETED);

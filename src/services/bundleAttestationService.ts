@@ -109,7 +109,9 @@ function stableStringify(value: unknown): string {
   const keys = Object.keys(record)
     .filter((key) => record[key] !== undefined)
     .sort();
-  return `{${keys.map((key) => `${JSON.stringify(key)}:${stableStringify(record[key])}`).join(',')}}`;
+  return `{${keys
+    .map((key) => `${JSON.stringify(key)}:${stableStringify(record[key])}`)
+    .join(',')}}`;
 }
 
 /** Safe constant-time comparison for hex-encoded digests/signatures. */
@@ -352,7 +354,10 @@ export class BundleAttestationService {
 
     for (const item of items) {
       if (!item.itemId?.trim()) {
-        throw new AppError('Each bundle item must have a non-empty itemId.', StatusCodes.BAD_REQUEST);
+        throw new AppError(
+          'Each bundle item must have a non-empty itemId.',
+          StatusCodes.BAD_REQUEST,
+        );
       }
       if (seenItemIds.has(item.itemId)) {
         throw new AppError(
@@ -514,7 +519,9 @@ export class BundleAttestationService {
    * Check whether a delivery is covered by a valid, untampered bundle attestation.
    * Returns the verification result when a bundle exists, or `null` otherwise.
    */
-  async checkDeliveryBundleAttestation(deliveryId: string): Promise<BundleVerificationResult | null> {
+  async checkDeliveryBundleAttestation(
+    deliveryId: string,
+  ): Promise<BundleVerificationResult | null> {
     if (!Types.ObjectId.isValid(deliveryId)) {
       throw new AppError('Invalid delivery ID format.', StatusCodes.BAD_REQUEST);
     }

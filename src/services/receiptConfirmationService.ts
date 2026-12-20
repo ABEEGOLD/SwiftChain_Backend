@@ -458,7 +458,10 @@ export class ReceiptConfirmationService {
 
     const actualBuf = Buffer.from(receipt.receiptHash, 'hex');
     const expectedBuf = Buffer.from(expectedHash, 'hex');
-    if (actualBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(actualBuf, expectedBuf)) {
+    if (
+      actualBuf.length !== expectedBuf.length ||
+      !crypto.timingSafeEqual(actualBuf, expectedBuf)
+    ) {
       return false;
     }
 
@@ -509,8 +512,9 @@ export class ReceiptConfirmationService {
       });
     } catch (error) {
       logger.error(
-        `[ReceiptConfirmationService] Failed to write audit log for delivery=${String(delivery._id)}: ` +
-          `${error instanceof Error ? error.message : String(error)}`,
+        `[ReceiptConfirmationService] Failed to write audit log for delivery=${String(
+          delivery._id,
+        )}: ` + `${error instanceof Error ? error.message : String(error)}`,
       );
     }
   }

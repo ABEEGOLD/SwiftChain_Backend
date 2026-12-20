@@ -43,10 +43,12 @@ const buildHandoffEvent = (
   }> = {},
 ): StellarRpc.Api.EventResponse => {
   const ledger = overrides.ledger ?? 500;
-  const txHash = overrides.txHash ?? `tx-handoff-${ledger}-${crypto.randomBytes(4).toString('hex')}`;
+  const txHash =
+    overrides.txHash ?? `tx-handoff-${ledger}-${crypto.randomBytes(4).toString('hex')}`;
   const valueMap: Record<string, unknown> = {
     verified_at: overrides.verifiedAt ?? BigInt(Math.floor(Date.now() / 1000)),
-    proof_hash: overrides.proofHash ?? crypto.createHash('sha256').update('handoff-proof').digest('hex'),
+    proof_hash:
+      overrides.proofHash ?? crypto.createHash('sha256').update('handoff-proof').digest('hex'),
     recipient: overrides.recipient ?? 'GRECIPIENTWALLETADDRESS',
   };
 
@@ -188,10 +190,7 @@ describe('handoff_verified contract event -> delivery transition integration (#3
       id: 'bad-2',
       ledger: 1401,
       txHash: 'tx-bad-2',
-      topic: [
-        xdr.ScVal.scvSymbol('other_event'),
-        nativeToScVal(deliveryId, { type: 'string' }),
-      ],
+      topic: [xdr.ScVal.scvSymbol('other_event'), nativeToScVal(deliveryId, { type: 'string' })],
       value: nativeToScVal({}),
     } as unknown as StellarRpc.Api.EventResponse;
 

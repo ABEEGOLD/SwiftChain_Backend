@@ -114,7 +114,9 @@ describe('ReceiptConfirmationService (#391)', () => {
     expect(audit).not.toBeNull();
 
     // Completion gate accepts the verified wallet receipt without photo proof.
-    await expect(proofOfDeliveryService.assertProofOfDeliveryExists(deliveryId)).resolves.toBeUndefined();
+    await expect(
+      proofOfDeliveryService.assertProofOfDeliveryExists(deliveryId),
+    ).resolves.toBeUndefined();
     const completed = await deliveryService.updateStatus(deliveryId, DeliveryStatus.COMPLETED);
     expect(completed.status).toBe(DeliveryStatus.COMPLETED);
   });

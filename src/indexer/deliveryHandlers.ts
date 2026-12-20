@@ -116,12 +116,8 @@ export function parseHandoffVerifiedEvent(
     return {
       deliveryId: deliveryId.trim(),
       verifiedAt,
-      ...(typeof proofHash === 'string' && proofHash.trim()
-        ? { proofHash: proofHash.trim() }
-        : {}),
-      ...(typeof recipient === 'string' && recipient.trim()
-        ? { recipient: recipient.trim() }
-        : {}),
+      ...(typeof proofHash === 'string' && proofHash.trim() ? { proofHash: proofHash.trim() } : {}),
+      ...(typeof recipient === 'string' && recipient.trim() ? { recipient: recipient.trim() } : {}),
     };
   } catch (err) {
     logger.warn(
@@ -151,7 +147,11 @@ export async function handleHandoffVerifiedEvent(
 
   const parsed = parseHandoffVerifiedEvent(event);
   if (!parsed) {
-    return { status: 'ignored', ledger: event.ledger, reason: 'malformed handoff_verified payload' };
+    return {
+      status: 'ignored',
+      ledger: event.ledger,
+      reason: 'malformed handoff_verified payload',
+    };
   }
 
   const existingLog = await EventLog.findOne({
@@ -159,9 +159,7 @@ export async function handleHandoffVerifiedEvent(
     eventType: 'delivery',
   }).lean();
   if (existingLog && existingLog.status === 'processed') {
-    logger.info(
-      `[deliveryHandlers] Duplicate handoff_verified event skipped txHash=${txHash}`,
-    );
+    logger.info(`[deliveryHandlers] Duplicate handoff_verified event skipped txHash=${txHash}`);
     return {
       status: 'duplicate',
       ledger: event.ledger,
@@ -227,9 +225,7 @@ export async function handleHandoffVerifiedEvent(
     if (!isDuplicateKeyError(err)) {
       throw err;
     }
-    logger.info(
-      `[deliveryHandlers] Concurrent EventLog insert deduplicated for txHash=${txHash}`,
-    );
+    logger.info(`[deliveryHandlers] Concurrent EventLog insert deduplicated for txHash=${txHash}`);
   }
 
   logger.info(

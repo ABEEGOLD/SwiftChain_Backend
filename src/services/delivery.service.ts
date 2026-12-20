@@ -489,8 +489,7 @@ export class DeliveryService {
       }
       await AuditLog.create({
         action: 'delivery.completion_override',
-        actor:
-          actor.id && Types.ObjectId.isValid(actor.id) ? new Types.ObjectId(actor.id) : null,
+        actor: actor.id && Types.ObjectId.isValid(actor.id) ? new Types.ObjectId(actor.id) : null,
         targetType: 'Delivery',
         targetId: updated._id,
         description: `Admin override completed delivery ${id}: ${overrideApplied.reason}`,
