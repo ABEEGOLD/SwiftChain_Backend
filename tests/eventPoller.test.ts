@@ -480,7 +480,7 @@ describe('EventPoller', () => {
       deliveryId: number,
     ): StellarRpc.Api.EventResponse => {
       const event = buildEvent({ ledger, txHash });
-      event.topic.push(xdr.ScVal.scvU64(xdr.Uint64.fromString(String(deliveryId))));
+      event.topic[1] = xdr.ScVal.scvU64(xdr.Uint64.fromString(String(deliveryId)));
       return event;
     };
 
@@ -567,7 +567,9 @@ describe('EventPoller', () => {
 
     it('logs an event without an entity topic with a null entityId', async () => {
       await setCheckpoint(100);
-      const { rpc } = createFakeRpc(105, [buildEvent({ ledger: 101, txHash: 'tx-1' })]);
+      const event = buildEvent({ ledger: 101, txHash: 'tx-1' });
+      event.topic = [event.topic[0]];
+      const { rpc } = createFakeRpc(105, [event]);
 
       await createPoller(rpc, jest.fn().mockRejectedValue(new Error('boom'))).pollOnce();
 

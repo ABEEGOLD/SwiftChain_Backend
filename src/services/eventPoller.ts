@@ -34,11 +34,13 @@ import { computeEventHashFromRpcEvent } from '../utils/eventHash';
 import { handleEscrowFundedEvent } from '../indexer/escrowHandlers';
 import {
   EventFamily,
+  EventPayloadValidationError,
   getEventPayloadSchema,
   validateSorobanEventPayload,
 } from '../validators/eventSchemas';
 import { contractAbiService } from './contractAbiService';
 import { eventCorrelationService, extractEntityFromRpcEvent } from './eventCorrelationService';
+import prometheusMetricsService from './prometheusMetricsService';
 import type { SorobanGetEventsRequest } from './providers/sorobanRpcClient';
 import { defaultSorobanRpcClient } from './providers/adapters';
 
@@ -470,6 +472,12 @@ export class EventPoller implements EventReplayer {
       throw error;
     }
 
+    const recordedHash = (record.eventData as { payloadHash?: string } | null | undefined)
+      ?.payloadHash;
+    if (replayed && recordedHash && recordedHash !== payloadHash) {
+      throw new ConflictingEventReplayError(transactionHash, eventType, recordedHash, payloadHash);
+    }
+
     if (replayed && record.status !== 'pending') {
       indexerLog('debug', '[EventPoller] Duplicate event skipped', context, {
         topic,
@@ -510,6 +518,7 @@ export class EventPoller implements EventReplayer {
         });
       }
 
+      prometheusMetricsService.recordIndexerEventProcessed(eventType);
       indexerLog('debug', '[EventPoller] Event processed', context, { topic, transactionHash });
       return 'processed';
     } catch (error) {
@@ -525,11 +534,21 @@ export class EventPoller implements EventReplayer {
           },
         },
       );
-      indexerLog('error', '[EventPoller] Handler failed', context, {
-        topic,
-        transactionHash,
-        error: errorMessage,
-      });
+      prometheusMetricsService.recordIndexerEventFailed(eventType);
+      if (error instanceof EventPayloadValidationError) {
+        logger.error('[EventPoller] Event payload validation failed — skipping handler dispatch', {
+          eventType,
+          topic,
+          transactionHash,
+          error: errorMessage,
+        });
+      } else {
+        indexerLog('error', '[EventPoller] Handler failed', context, {
+          topic,
+          transactionHash,
+          error: errorMessage,
+        });
+      }
       return 'failed';
     }
   }
@@ -541,6 +560,7 @@ export class EventPoller implements EventReplayer {
         .then(
           () => undefined,
           (error: unknown) => {
+            prometheusMetricsService.recordIndexerIngestionError();
             indexerLog(
               'error',
               '[EventPoller] Cycle failed',

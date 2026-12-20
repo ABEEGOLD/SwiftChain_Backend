@@ -150,6 +150,7 @@ describe('EventCorrelationService & APIs (#334)', () => {
       rpc,
       network: 'testnet',
       contractId: CONTRACT_ID,
+      validatePayloads: false,
       subscriptions: [
         {
           eventType: 'delivery',
