@@ -25,6 +25,7 @@ import uploadRoutes from './uploadRoutes';
 import webhookRoutes from './webhookRoutes';
 import assignmentRoutes from './assignmentRoutes';
 import proofOfDeliveryRoutes from './proofOfDeliveryRoutes';
+import escrowPublicRoutes from './escrowPublicRoutes';
 import escrowRoutes from './escrow.routes';
 import escrowIndexerRoutes from './escrowIndexer.routes';
 import indexerRoutes from './indexer.routes';
@@ -67,6 +68,7 @@ router.use('/v1/transactions', transactionRoutes);
 router.use('/v1/uploads', uploadRoutes);
 router.use('/v1/webhooks', webhookRoutes);
 router.use('/v1/onboarding', onboardingRoutes);
+router.use('/v1/escrow', escrowPublicRoutes);
 router.use('/v1/escrow', escrowRoutes);
 router.use('/v1/indexer', escrowIndexerRoutes);
 // Delivery-created contract events are posted by the indexer worker.

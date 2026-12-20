@@ -10,6 +10,8 @@ export interface IEventLog extends Document {
   /** Content-addressed SHA-256 hash over (contractId, topic, payload) + ledgerContext (#336). */
   eventHash?: string | null;
   eventData?: Record<string, unknown>;
+  /** When the indexer first wrote this event row. */
+  indexedAt?: Date | null;
   processedAt: Date | null;
   status: 'pending' | 'processed' | 'failed';
   errorMessage?: string | null;
@@ -68,6 +70,7 @@ const EventLogSchema = new Schema<IEventLog, IEventLogModel>(
     },
     contractId: {
       type: String,
+      required: false,
       index: true,
       trim: true,
       default: null,
@@ -79,18 +82,11 @@ const EventLogSchema = new Schema<IEventLog, IEventLogModel>(
     },
     eventData: {
       type: Schema.Types.Mixed,
-      default: null,
+      required: true,
+      default: {},
     },
-    processedAt: {
-      type: Date,
-      default: null,
-    },
-    transactionHash: { type: String, required: true, trim: true },
-    ledgerSequence: { type: Number, required: true },
-    contractId: { type: String, required: false },
-    eventData: { type: mongoose.Schema.Types.Mixed, required: true, default: {} },
     indexedAt: { type: Date, required: false },
-    processedAt: { type: Date, required: true, default: null },
+    processedAt: { type: Date, required: false, default: null },
     status: {
       type: String,
       required: true,
@@ -254,8 +250,6 @@ EventLogSchema.static(
     }
   },
 );
-
-const EventLog = mongoose.model<IEventLog, IEventLogModel>('EventLog', EventLogSchema);
 
 const EventLog = mongoose.model<IEventLog, IEventLogModel>('EventLog', EventLogSchema);
 export default EventLog;

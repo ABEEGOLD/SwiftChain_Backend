@@ -12,6 +12,7 @@ import { Types } from 'mongoose';
 import Escrow, { IEscrow, EscrowStatus } from '../models/Escrow';
 import { EscrowResolvedEvent, TERMINAL_STATUSES } from '../indexer/types/escrowEvents';
 import logger from '../config/logger';
+import { escrowProofCache } from './escrowProofCache';
 
 export interface EscrowReleaseInput {
   escrowId: string;
@@ -92,6 +93,12 @@ export class EscrowIndexerService {
       return;
     }
 
+    await escrowProofCache.invalidateIfNewer(String(updated._id), {
+      ledgerSequence: ledger,
+      transactionHash,
+      confirmedAt: new Date(timestamp * 1000),
+    });
+
     logger.info(
       `[EscrowIndexerService] Escrow released: escrowId=${escrowId} txHash=${transactionHash} ledger=${ledger}`,
     );
@@ -160,6 +167,12 @@ export class EscrowIndexerService {
       );
       return;
     }
+
+    await escrowProofCache.invalidateIfNewer(String(updated._id), {
+      ledgerSequence: ledger,
+      transactionHash,
+      confirmedAt: new Date(timestamp * 1000),
+    });
 
     logger.info(
       `[EscrowIndexerService] Escrow refunded: escrowId=${escrowId} txHash=${transactionHash} ledger=${ledger}`,
