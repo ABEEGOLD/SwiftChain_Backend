@@ -2,9 +2,10 @@ import { Request, Response, NextFunction } from 'express';
 import { StatusCodes } from 'http-status-codes';
 import Delivery, { DeliveryStatus } from '../models/Delivery';
 import auditService from '../services/auditService';
-import { hashQrToken, verifyQrToken } from '../utils/qrToken';
+import { hashQrToken } from '../utils/qrToken';
+import { verifyHandoffScan } from '../services/handoffVerificationService';
 import AppError from '../utils/AppError';
-import { sendSuccess } from '../utils/responseWrapper';
+import { sendError, sendSuccess } from '../utils/responseWrapper';
 
 export async function verifyHandoffQr(req: Request, res: Response, next: NextFunction): Promise<void> {
   const token = typeof req.body?.token === 'string' ? req.body.token : '';
@@ -14,20 +15,28 @@ export async function verifyHandoffQr(req: Request, res: Response, next: NextFun
 
   let outcome: 'verified' | 'invalid' | 'expired' | 'reused' = 'invalid';
   try {
-    let decoded;
-    try {
-      decoded = verifyQrToken(token);
-    } catch (error) {
-      outcome = error instanceof Error && error.message.includes('expired') ? 'expired' : 'invalid';
-      await auditService.recordHandoffScan({ deliveryId, token: hashQrToken(token), outcome, device, ip });
-      await auditService.flushHandoffScans();
-      throw error;
-    }
+    // Token validity plus the on-chain delivery state of the token's contract.
+    const verification = await verifyHandoffScan({ token, deliveryId });
 
-    if (decoded.deliveryId !== deliveryId) {
-      await auditService.recordHandoffScan({ deliveryId, token: hashQrToken(token), outcome: 'invalid', device, ip });
+    if (verification.outcome !== 'verified') {
+      outcome = verification.reason === 'token_expired' ? 'expired' : 'invalid';
+      await auditService.recordHandoffScan({
+        deliveryId,
+        token: hashQrToken(token),
+        outcome,
+        device,
+        ip,
+      });
       await auditService.flushHandoffScans();
-      throw new AppError('QR token does not belong to this delivery', StatusCodes.BAD_REQUEST);
+      const status =
+        verification.outcome === 'mismatch' ? StatusCodes.CONFLICT : StatusCodes.BAD_REQUEST;
+      sendError(
+        res,
+        verification.reason ?? 'Handoff verification failed',
+        status,
+        `Handoff ${verification.outcome}`,
+      );
+      return;
     }
 
     const delivery = await Delivery.findOneAndUpdate(
@@ -51,7 +60,21 @@ export async function verifyHandoffQr(req: Request, res: Response, next: NextFun
 
     await auditService.recordHandoffScan({ deliveryId, token: hashQrToken(token), outcome: 'verified', device, ip });
     await auditService.flushHandoffScans();
-    sendSuccess(res, { verified: true, deliveryId, expiresAt: decoded.expiresAt }, 'Handoff verified', StatusCodes.OK);
+    sendSuccess(
+      res,
+      {
+        verified: true,
+        deliveryId,
+        outcome: verification.outcome,
+        tokenVersion: verification.tokenVersion,
+        contractAddress: verification.contractAddress ?? null,
+        network: verification.network ?? null,
+        contractChecked: verification.contractChecked,
+        note: verification.reason ?? null,
+      },
+      'Handoff verified',
+      StatusCodes.OK,
+    );
   } catch (error) {
     next(error);
   }
