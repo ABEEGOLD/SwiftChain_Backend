@@ -21,15 +21,19 @@ import {
   ReadReceiptPayload,
 } from './socket.types';
 import { chatMessageService, InvalidChatMessageError } from './chatMessage.service';
+import {
+  ADMIN_EVENTS_ROOM,
+  canJoinAdminRoom,
+  canJoinDeliveryRoom,
+  deliveryRoom,
+  emitContractEventToRooms,
+  emitContractEventUpdateToRooms,
+  emitOrderedContractEventsToRooms,
+  parseDeliveryRoom,
+} from './deliveryRooms';
+import { ContractEventFrame, ContractEventUpdatedFrame } from './eventContracts';
+import { eventFeedService } from '../services/eventFeedService';
 import jwt from 'jsonwebtoken';
-
-const DELIVERY_ROOM_PREFIX = 'delivery:';
-
-const deliveryRoom = (deliveryId: string): string => `${DELIVERY_ROOM_PREFIX}${deliveryId}`;
-
-/** The delivery id of a `delivery:<id>` room, or null for any other room. */
-const parseDeliveryRoom = (room: string): string | null =>
-  room.startsWith(DELIVERY_ROOM_PREFIX) ? room.slice(DELIVERY_ROOM_PREFIX.length) : null;
 
 /**
  * The live server instance, captured by {@link initializeSocketServer} and
@@ -133,13 +137,31 @@ export function initializeSocketServer(httpServer: HttpServer): TypedServer {
     socket.on('join_room', async (room: string) => {
       if (typeof room !== 'string' || room.trim() === '') return;
 
+      if (room === ADMIN_EVENTS_ROOM) {
+        try {
+          const allowed = await canJoinAdminRoom(socket.data.userId);
+          if (!allowed) {
+            logger.warn(`[Socket] id=${socket.id} denied join for admin room="${room}"`);
+            socket.emit('chat_error', {
+              event: 'join_room',
+              message: 'Admin privileges required for this room',
+            });
+            return;
+          }
+        } catch (err) {
+          logger.error(`[Socket] join_room check failed room="${room}": ${(err as Error).message}`);
+          socket.emit('chat_error', {
+            event: 'join_room',
+            message: 'Unable to join room',
+          });
+          return;
+        }
+      }
+
       const deliveryId = parseDeliveryRoom(room);
       if (deliveryId !== null) {
         try {
-          const allowed = await chatMessageService.canAccessDelivery(
-            socket.data.userId,
-            deliveryId,
-          );
+          const allowed = await canJoinDeliveryRoom(socket.data.userId, deliveryId);
           if (!allowed) {
             logger.warn(`[Socket] id=${socket.id} denied join for room="${room}"`);
             socket.emit('chat_error', {
@@ -291,6 +313,15 @@ export function initializeSocketServer(httpServer: HttpServer): TypedServer {
   // broadcast without holding a reference to the HTTP server.
   liveServer = io;
 
+  eventFeedService.setEmitter({
+    emitContractEvent: (frame) => {
+      emitContractEventToRooms(io, frame);
+    },
+    emitContractEventUpdated: (frame) => {
+      emitContractEventUpdateToRooms(io, frame);
+    },
+  });
+
   logger.info('[Socket] Socket.IO server initialised and health-check loop started');
 
   return io;
@@ -335,6 +366,45 @@ export function emitHandoffEvent(deliveryId: string, payload: HandoffEventPayloa
 }
 
 /**
+ * Broadcast a validated, typed on-chain `contract_event` frame to the
+ * scoped delivery room and global admin channel.
+ */
+export function emitContractEvent(frame: ContractEventFrame): boolean {
+  if (!liveServer) {
+    logger.warn(
+      `[Socket] contract_event dropped for eventId=${frame.eventId} — Socket.IO server not initialised`,
+    );
+    return false;
+  }
+  return emitContractEventToRooms(liveServer, frame);
+}
+
+/**
+ * Broadcast a batch of `contract_event` frames in ascending ledger order.
+ */
+export function emitOrderedContractEvents(frames: readonly ContractEventFrame[]): number {
+  if (!liveServer) {
+    logger.warn('[Socket] contract_event batch dropped — Socket.IO server not initialised');
+    return 0;
+  }
+  return emitOrderedContractEventsToRooms(liveServer, frames);
+}
+
+/**
+ * Broadcast a confirmation-count update (`contract_event_updated`) for a
+ * previously emitted contract event.
+ */
+export function emitContractEventUpdated(frame: ContractEventUpdatedFrame): boolean {
+  if (!liveServer) {
+    logger.warn(
+      `[Socket] contract_event_updated dropped for eventId=${frame.eventId} — Socket.IO server not initialised`,
+    );
+    return false;
+  }
+  return emitContractEventUpdateToRooms(liveServer, frame);
+}
+
+/**
  * Gracefully shut down the Socket.IO server:
  *   - Stop the health-check loop.
  *   - Forcibly disconnect every connected client (drain).
@@ -349,6 +419,7 @@ export async function shutdownSocketServer(io: TypedServer): Promise<void> {
   // Drop the emit target first so a late in-flight emit logs instead of
   // writing to a closing server.
   liveServer = null;
+  eventFeedService.setEmitter(null);
   const activeBefore = socketService.getConnectionCount();
   logger.info(`[Socket] Draining ${activeBefore} active connection(s)...`);
 
