@@ -136,7 +136,7 @@ export class TransactionService {
     logger.info(
       `[TransactionService] Escrow-lock XDR built — delivery=${String(delivery._id)} ` +
         `payer=${input.payerAddress} amount=${amount} stroops=${stroops.toString()} ` +
-        `estimatedFee=${estimatedFee} appliedFee=${prepared.fee}`,
+        `estimatedFee=${envelope.fee} appliedFee=${prepared.fee}`,
     );
 
     return {
