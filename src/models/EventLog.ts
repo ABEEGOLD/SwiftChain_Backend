@@ -252,4 +252,5 @@ EventLogSchema.static(
 );
 
 const EventLog = mongoose.model<IEventLog, IEventLogModel>('EventLog', EventLogSchema);
+
 export default EventLog;

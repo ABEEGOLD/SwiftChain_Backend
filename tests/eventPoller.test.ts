@@ -480,7 +480,7 @@ describe('EventPoller', () => {
       deliveryId: number,
     ): StellarRpc.Api.EventResponse => {
       const event = buildEvent({ ledger, txHash });
-      event.topic.push(xdr.ScVal.scvU64(xdr.Uint64.fromString(String(deliveryId))));
+      event.topic[1] = nativeToScVal(String(deliveryId), { type: 'string' });
       return event;
     };
 
@@ -575,6 +575,7 @@ describe('EventPoller', () => {
         asset: 'XLM',
         funded_by: 'GFUNDER123456',
       });
+      event.topic.splice(1);
       const { rpc } = createFakeRpc(105, [event]);
 
       await createPoller(rpc, jest.fn().mockRejectedValue(new Error('boom'))).pollOnce();

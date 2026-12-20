@@ -22,6 +22,7 @@ import { createCircuitBreaker, fireWithBreaker } from '../utils/circuitBreaker';
 import type { ISorobanRpcClient } from './providers/sorobanRpcClient';
 import { defaultSorobanRpcClient } from './providers/adapters';
 import { EscrowTransactionBuilder as EscrowContractTransactionBuilder } from './escrowTransactionBuilder';
+import { EscrowTransactionBuilder as SorobanEscrowTransactionBuilder } from './escrowTransactionBuilder';
 
 /** Input accepted by {@link TransactionService.buildEscrowLockXdr}. */
 export interface EscrowLockXdrInput {
@@ -84,6 +85,7 @@ export class TransactionService {
   private readonly client: ISorobanRpcClient;
   private readonly breaker: CircuitBreaker<[() => Promise<unknown>], unknown>;
   private readonly builder: EscrowContractTransactionBuilder;
+  private readonly builder: SorobanEscrowTransactionBuilder;
 
   constructor(client: ISorobanRpcClient = defaultSorobanRpcClient) {
     this.client = client;
@@ -102,6 +104,7 @@ export class TransactionService {
     });
 
     this.builder = new EscrowContractTransactionBuilder({
+    this.builder = new SorobanEscrowTransactionBuilder({
       loadAccount: (address: string): Promise<Account> => this.loadAccount(address),
       prepare: (transaction: Transaction): Promise<Transaction> => this.prepare(transaction),
     });
@@ -137,6 +140,7 @@ export class TransactionService {
       `[TransactionService] Escrow-lock XDR built — delivery=${String(delivery._id)} ` +
         `payer=${input.payerAddress} amount=${amount} stroops=${stroops.toString()} ` +
         `fee=${prepared.fee}`,
+        `baseFee=${stellarConfig.baseFee} appliedFee=${prepared.fee}`,
     );
 
     return {

@@ -15,6 +15,7 @@ import {
   SocketData,
   TypedSocket,
   DeliveryStatusUpdatedPayload,
+  HandoffEventPayload,
   ChatMessagePayload,
   TypingPayload,
   ReadReceiptPayload,
@@ -320,6 +321,17 @@ export function emitDeliveryStatusUpdated(
     return;
   }
   liveServer.to(`delivery:${deliveryId}`).emit('delivery_status_updated', payload);
+}
+
+/** Broadcast a successful or failed handoff verification to the delivery room. */
+export function emitHandoffEvent(deliveryId: string, payload: HandoffEventPayload): void {
+  if (!liveServer) {
+    logger.warn(
+      `[Socket] handoff_event dropped for delivery=${deliveryId} — Socket.IO server not initialised`,
+    );
+    return;
+  }
+  liveServer.to(`delivery:${deliveryId}`).emit('handoff_event', payload);
 }
 
 /**

@@ -1,10 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import { StatusCodes } from 'http-status-codes';
-import Delivery, { DeliveryStatus } from '../models/Delivery';
-import auditService from '../services/auditService';
-import { hashQrToken, verifyQrToken } from '../utils/qrToken';
-import AppError from '../utils/AppError';
 import { sendSuccess } from '../utils/responseWrapper';
+import handoffService from '../services/handoffService';
 
 export async function verifyHandoffQr(
   req: Request,
@@ -15,8 +12,11 @@ export async function verifyHandoffQr(
   const deliveryId = req.params.id;
   const device = String(req.headers['user-agent'] ?? '').slice(0, 512);
   const ip = req.ip?.slice(0, 64);
+  const actorId =
+    (req as Request & { user?: { _id?: unknown } }).user?._id != null
+      ? String((req as Request & { user?: { _id?: unknown } }).user?._id)
+      : undefined;
 
-  let outcome: 'verified' | 'invalid' | 'expired' | 'reused' = 'invalid';
   try {
     let decoded;
     try {
@@ -85,6 +85,14 @@ export async function verifyHandoffQr(
       'Handoff verified',
       StatusCodes.OK,
     );
+    const result = await handoffService.verifyHandoff({
+      deliveryId,
+      token,
+      device,
+      ip,
+      actorId,
+    });
+    sendSuccess(res, result, 'Handoff verified', StatusCodes.OK);
   } catch (error) {
     next(error);
   }
