@@ -17,9 +17,8 @@ beforeAll(async () => {
   mongoServer = await MongoMemoryServer.create();
   await mongoose.connect(mongoServer.getUri());
 
-  process.env.QR_TOKEN_SECRET = env.JWT_SECRET.length >= 16
-    ? env.JWT_SECRET
-    : 'qr-replay-e2e-secret-key';
+  process.env.QR_TOKEN_SECRET =
+    env.JWT_SECRET.length >= 16 ? env.JWT_SECRET : 'qr-replay-e2e-secret-key';
 
   const user = await User.create({
     firstName: 'QR',
@@ -29,19 +28,13 @@ beforeAll(async () => {
     role: 'user',
   });
 
-  authToken = jwt.sign(
-    { userId: user._id.toString(), role: 'user' },
-    process.env.QR_TOKEN_SECRET,
-    { expiresIn: '1h' },
-  );
+  authToken = jwt.sign({ userId: user._id.toString(), role: 'user' }, process.env.QR_TOKEN_SECRET, {
+    expiresIn: '1h',
+  });
 }, 120_000);
 
 afterEach(async () => {
-  await Promise.all([
-    AuditLog.deleteMany({}),
-    Delivery.deleteMany({}),
-    User.deleteMany({}),
-  ]);
+  await Promise.all([AuditLog.deleteMany({}), Delivery.deleteMany({}), User.deleteMany({})]);
 });
 
 afterAll(async () => {
