@@ -4,7 +4,7 @@ import dotenv from 'dotenv';
 dotenv.config();
 
 /** Stellar network aliases the backend can point at. */
-export type StellarNetwork = 'mainnet' | 'testnet' | 'futurenet';
+export type StellarNetwork = 'mainnet' | 'testnet' | 'futurenet' | 'standalone';
 
 interface EnvConfig {
   NODE_ENV: string;
@@ -144,7 +144,9 @@ interface EnvConfig {
 
   // ── Stellar / Soroban network ─────────────────────────────────
   /** Target Stellar network. Default: testnet */
-  STELLAR_NETWORK: 'mainnet' | 'testnet' | 'futurenet';
+  STELLAR_NETWORK: StellarNetwork;
+  INDEXER_BATCH_LEDGERS: number;
+  INDEXER_MAX_PAYLOAD_BYTES: number;
   /** Soroban RPC endpoint. Blank resolves to the default URL for the network. */
   SOROBAN_RPC_URL: string;
   SOROBAN_RPC_URLS: string;
@@ -178,6 +180,7 @@ interface EnvConfig {
   // ── Escrow indexer ────────────────────────────────────────────
   /** Contract id the escrow indexer watches. Blank disables indexer jobs. */
   ESCROW_CONTRACT_ID: string;
+  ESCROW_CONTRACT_IDS: Partial<Record<StellarNetwork, string>>;
   /** Event topic the escrow indexer filters on. Default: escrow_funded */
   ESCROW_FUNDED_EVENT_TOPIC: string;
   /**
@@ -465,11 +468,13 @@ const envSchema = z.object({
   ESCROW_FUNDING_WINDOW_SECONDS: z.coerce.number().int().min(1).default(86400),
 
   // ── Stellar / Soroban network ─────────────────────────────────
+  INDEXER_BATCH_LEDGERS: z.coerce.number().int().min(1).max(10000).default(1000),
+  INDEXER_MAX_PAYLOAD_BYTES: z.coerce.number().int().min(64).max(1048576).default(65536),
   STELLAR_NETWORK: z
     .string()
     .trim()
     .toLowerCase()
-    .pipe(z.enum(['mainnet', 'testnet', 'futurenet']))
+    .pipe(z.enum(['mainnet', 'testnet', 'futurenet', 'standalone']))
     .default('testnet'),
   SOROBAN_RPC_URL: z.string().trim().default(''),
   SOROBAN_RPC_URLS: z.string().trim().default(''),
@@ -493,6 +498,30 @@ const envSchema = z.object({
 
   // ── Escrow indexer ─────────────────────────────────────────────────────────
   ESCROW_CONTRACT_ID: z.string().trim().default(''),
+  ESCROW_CONTRACT_IDS: z
+    .string()
+    .default('{}')
+    .transform((value, ctx) => {
+      try {
+        return JSON.parse(value) as unknown;
+      } catch {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'Expected JSON mapping networks to contract IDs',
+        });
+        return z.NEVER;
+      }
+    })
+    .pipe(
+      z
+        .object({
+          mainnet: z.string().trim().optional(),
+          testnet: z.string().trim().optional(),
+          standalone: z.string().trim().optional(),
+          futurenet: z.string().trim().optional(),
+        })
+        .strict(),
+    ),
   ESCROW_FUNDED_EVENT_TOPIC: z.string().trim().min(1).default('escrow_funded'),
   INDEXER_POLL_INTERVAL_MS: numeric(z.coerce.number().int().min(1000).max(300000).default(10000)),
   INDEXER_POLL_JITTER_RATIO: numeric(z.coerce.number().min(0).max(0.5).default(0.2)),

@@ -36,25 +36,22 @@ import { eventCorrelationService, extractEntityFromRpcEvent } from './eventCorre
 import type { SorobanGetEventsRequest } from './providers/sorobanRpcClient';
 import { defaultSorobanRpcClient } from './providers/adapters';
 import { contractAbiService } from './contractAbiService';
-import { getEventPayloadSchema, validateSorobanEventPayload } from '../validators/eventSchemas';
+import {
+  eventPayloadSchemas,
+  getEventPayloadSchema,
+  validateSorobanEventPayload,
+} from '../validators/eventSchemas';
 import type { EventFamily } from '../validators/eventSchemas';
 
-export async function resolveStartLedger(): Promise<number> {
-  const lastFromEventLog = await EventLog.findOne(
-    {},
-    { ledgerSequence: 1 },
-    { sort: { ledgerSequence: -1 }, lean: true },
-  );
-  if (!lastFromEventLog) {
-    logger.warn(
-      `[EventPoller] No event log entries found; starting from stellar network initial ledger ${stellarConfig.initialLedger}`,
-    );
-    return stellarConfig.initialLedger;
-  }
-  logger.debug(
-    `[EventPoller] Resolved start ledger from event log: ${lastFromEventLog.ledgerSequence + 1}`,
-  );
-  return lastFromEventLog.ledgerSequence + 1;
+import { ledgerRange } from './eventPollerRanges';
+import { guardPayload } from './eventPayloadGuard';
+
+export async function resolveStartLedger(
+  network: string = env.STELLAR_NETWORK,
+  initial = stellarConfig.initialLedger,
+): Promise<number> {
+  const checkpoint = await IndexerStatus.findOne({ network }).lean();
+  return checkpoint ? checkpoint.lastProcessedLedger + 1 : initial;
 }
 
 export function compareEventOrder(
@@ -81,6 +78,7 @@ export interface EventPollerOptions {
     getEvents(args: {
       filters: unknown[];
       startLedger?: number;
+      endLedger?: number;
       cursor?: string;
       limit?: number;
     }): Promise<{ events: StellarRpc.Api.EventResponse[]; cursor?: string }>;
@@ -91,6 +89,8 @@ export interface EventPollerOptions {
   intervalMs: number;
   jitterRatio?: number;
   pageSize: number;
+  batchLedgers?: number;
+  maxPayloadBytes?: number;
   /** Validate decoded payloads with Zod before handler dispatch. Default: true. */
   validatePayloads?: boolean;
   /** Optional pause predicate (defaults to ContractAbiService hard-mismatch pause state). */
@@ -252,14 +252,59 @@ export class EventPoller implements EventReplayer {
       };
     }
 
-    const latest = await rpc.getLatestLedger();
-    const toLedger = latest.sequence;
+    const { sequence: head } = await rpc.getLatestLedger();
+    const from = await resolveStartLedger(network, head);
+    const result = await this.ingestRange(from, head, head);
+    if (result.toLedger >= from) {
+      await IndexerStatus.updateOne(
+        { network },
+        { $max: { lastProcessedLedger: result.toLedger }, $set: { lastProcessedAt: new Date() } },
+        { upsert: true },
+      );
+      indexerLog(
+        'debug',
+        '[EventPoller] Checkpoint advanced',
+        { ledgerSeq: result.toLedger, contractId: this.options.contractId },
+        { network, previousLedger: from - 1 },
+      );
+    }
+    indexerLog(
+      result.fetched > 0 ? 'info' : 'debug',
+      '[EventPoller] Cycle complete',
+      { ledgerSeq: result.toLedger, contractId: this.options.contractId },
+      { network, ...result },
+    );
+    return result;
+  }
 
-    const checkpoint = await IndexerStatus.findOne({ network }).lean();
-    // With no checkpoint yet, begin at the head rather than replaying history.
-    const fromLedger = checkpoint ? checkpoint.lastProcessedLedger + 1 : toLedger;
+  async backfillContext(from: number, to: number): Promise<{ key: string; head: number }> {
+    if (this.isPaused()) throw new Error('Indexer ingestion paused');
+    const { network, contractId, subscriptions, rpc } = this.options;
+    const topics = subscriptions.map((item) => item.topic).sort();
+    return {
+      key: JSON.stringify([network, contractId, topics, from, to]),
+      head: (await rpc.getLatestLedger()).sequence,
+    };
+  }
 
-    const { contractId } = this.options;
+  /** Shared bounded ingestion. Only the caller owns checkpoint advancement. */
+  async ingestRange(
+    from: number,
+    to: number,
+    head: number,
+    dryRun = false,
+  ): Promise<PollCycleResult> {
+    const { network, contractId } = this.options;
+    const range = ledgerRange(
+      from,
+      to,
+      head,
+      this.options.batchLedgers ?? env.INDEXER_BATCH_LEDGERS,
+    );
+    const { fromLedger, toLedger } = range ?? {
+      fromLedger: from,
+      toLedger: Math.min(from - 1, to, head),
+    };
     const result: PollCycleResult = {
       fromLedger,
       toLedger,
@@ -269,7 +314,7 @@ export class EventPoller implements EventReplayer {
       failed: 0,
     };
 
-    if (fromLedger > toLedger) {
+    if (!range) {
       indexerLog(
         'debug',
         '[EventPoller] No new ledgers to ingest',
@@ -289,6 +334,7 @@ export class EventPoller implements EventReplayer {
     let batch: Array<{ subscription: EventSubscription; event: StellarRpc.Api.EventResponse }> = [];
     for await (const event of this.fetchEvents(fromLedger, toLedger)) {
       result.fetched += 1;
+      if (dryRun) continue;
 
       const subscription = this.subscriptionForEvent(event);
       if (!subscription) continue;
@@ -305,27 +351,6 @@ export class EventPoller implements EventReplayer {
       const outcomes = await this.ingestBatch(batch);
       for (const outcome of outcomes) result[outcome] += 1;
     }
-
-    await IndexerStatus.updateOne(
-      { network },
-      { $set: { lastProcessedLedger: toLedger, lastProcessedAt: new Date() } },
-      { upsert: true },
-    );
-
-    indexerLog(
-      'debug',
-      '[EventPoller] Checkpoint advanced',
-      { ledgerSeq: toLedger, contractId },
-      { network, previousLedger: fromLedger - 1 },
-    );
-
-    // An idle cycle runs every interval, so it is only worth a routine line.
-    indexerLog(
-      result.fetched > 0 ? 'info' : 'debug',
-      '[EventPoller] Cycle complete',
-      { ledgerSeq: toLedger, contractId },
-      { network, ...result },
-    );
 
     return result;
   }
@@ -401,7 +426,12 @@ export class EventPoller implements EventReplayer {
       const page = await rpc.getEvents(
         cursor
           ? { filters: this.filters, cursor, limit: this.batchSize }
-          : { filters: this.filters, startLedger: fromLedger, limit: this.batchSize },
+          : {
+              filters: this.filters,
+              startLedger: fromLedger,
+              endLedger: toLedger + 1,
+              limit: this.batchSize,
+            },
       );
 
       if (page.events.length === 0) return;
@@ -409,11 +439,15 @@ export class EventPoller implements EventReplayer {
       for (const event of page.events) {
         // Events arrive in ledger order, so the first event past the window ends the cycle.
         if (event.ledger > toLedger) return;
-        yield event;
+        if (event.ledger >= fromLedger) yield event;
       }
 
       // A cursor that does not advance would page forever.
-      if (page.cursor === cursor) return;
+      if (!page.cursor) {
+        if (page.events.length >= this.batchSize) throw new Error('Missing event page cursor');
+        return;
+      }
+      if (page.cursor === cursor) throw new Error('Stalled event page cursor');
       cursor = page.cursor;
     }
   }
@@ -480,10 +514,17 @@ export class EventPoller implements EventReplayer {
               $setOnInsert: {
                 eventType: subscription.eventType,
                 transactionHash: event.txHash,
+                network: this.options.network,
                 ledgerSequence: event.ledger,
                 contractId: this.options.contractId,
                 eventHash,
                 eventData: {
+                  ...guardPayload(
+                    event.value?.toXDR?.('base64') ?? '',
+                    this.options.maxPayloadBytes ?? env.INDEXER_MAX_PAYLOAD_BYTES,
+                    event.txHash,
+                    subscription.topic,
+                  ),
                   eventId: event.id,
                   ledgerClosedAt: event.ledgerClosedAt,
                   payloadHash,
@@ -659,20 +700,30 @@ export class EventPoller implements EventReplayer {
 
 let activePoller: EventPoller | null = null;
 
-const createDefaultPoller = (): EventPoller => {
+export const createDefaultPoller = (topics?: string[]): EventPoller => {
   const { contractId, fundedEventTopic } = escrowIndexerConfig;
 
+  const subscriptions = [...new Set(topics ?? [fundedEventTopic])].map(
+    (topic): EventSubscription => {
+      if (topic === fundedEventTopic)
+        return {
+          eventType: 'escrow',
+          topic,
+          handle: (event) => handleEscrowFundedEvent(event, contractId),
+        };
+      // Schema-known historical topics without a live handler are indexed only.
+      const family = (Object.keys(eventPayloadSchemas) as EventFamily[]).find((name) =>
+        Object.prototype.hasOwnProperty.call(eventPayloadSchemas[name], topic),
+      );
+      if (!family) throw new Error('Unregistered topic: ' + topic);
+      return { eventType: family, topic, handle: async () => undefined };
+    },
+  );
   return new EventPoller({
     rpc: defaultSorobanRpcClient,
     network: env.STELLAR_NETWORK,
     contractId,
-    subscriptions: [
-      {
-        eventType: 'escrow',
-        topic: fundedEventTopic,
-        handle: (event) => handleEscrowFundedEvent(event, contractId),
-      },
-    ],
+    subscriptions,
     intervalMs: DEFAULT_INTERVAL_MS,
     pageSize: DEFAULT_PAGE_SIZE,
   });

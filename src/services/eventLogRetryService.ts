@@ -88,7 +88,7 @@ export class EventLogRetryService {
   async listFailed(page = 1, limit = 20): Promise<FailedEventLogPage> {
     const safePage = Math.max(1, Math.floor(page) || 1);
     const safeLimit = Math.min(Math.max(1, Math.floor(limit) || 20), 100);
-    const query = { status: 'failed' };
+    const query = { network: env.STELLAR_NETWORK, status: 'failed' };
 
     const [data, total] = await Promise.all([
       EventLog.find(query)
@@ -120,7 +120,7 @@ export class EventLogRetryService {
       throw new AppError('Invalid event log ID', StatusCodes.BAD_REQUEST);
     }
 
-    const entry = await EventLog.findById(id);
+    const entry = await EventLog.findOne({ _id: id, network: env.STELLAR_NETWORK });
     if (!entry) {
       throw new AppError('Event log entry not found', StatusCodes.NOT_FOUND);
     }
@@ -166,6 +166,7 @@ export class EventLogRetryService {
     }
 
     const due = await EventLog.find({
+      network: env.STELLAR_NETWORK,
       status: 'failed',
       deadLetteredAt: null,
       nextRetryAt: { $ne: null, $lte: now },

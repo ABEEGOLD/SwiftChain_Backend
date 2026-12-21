@@ -186,7 +186,7 @@ export class ContractStateService {
     kind: string,
     schema: T,
   ): Promise<z.infer<T>> {
-    const cacheKey = `${kind}:${key.toXDR('base64')}`;
+    const cacheKey = `${stellarConfig.network}:${kind}:${key.toXDR('base64')}`;
     const existing = this.cache.get(cacheKey);
     if (existing && existing.expiresAt > Date.now()) return existing.value as Promise<z.infer<T>>;
     if (existing) this.cache.delete(cacheKey);
