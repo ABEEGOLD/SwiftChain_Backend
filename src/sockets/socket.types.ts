@@ -29,6 +29,17 @@ export interface EscrowLifecycleSocketPayload {
   stale: boolean;
 }
 
+export interface HandoffEventPayload {
+  deliveryId: string;
+  event: 'handoff.verified' | 'handoff.failed';
+  outcome: 'verified' | 'failed';
+  reason?: string;
+  proofReference?: string;
+  verificationReference?: string;
+  handoffTokenHash?: string;
+  occurredAt: string;
+}
+
 /**
  * Metadata stored for each active socket connection.
  */
@@ -234,6 +245,7 @@ export interface ServerToClientEvents {
   escrow_locked: (payload: EscrowLifecycleSocketPayload) => void;
   /** Push an indexer-confirmed escrow release to delivery participants. */
   escrow_released: (payload: EscrowLifecycleSocketPayload) => void;
+  handoff_event: (payload: HandoffEventPayload) => void;
   /** A chat message broadcast to a delivery room. */
   message: (payload: ChatMessageBroadcast) => void;
   /** A participant started/stopped typing in a delivery room. */

@@ -16,6 +16,7 @@ import {
   TypedSocket,
   DeliveryStatusUpdatedPayload,
   EscrowLifecycleSocketPayload,
+  HandoffEventPayload,
   ChatMessagePayload,
   TypingPayload,
   ReadReceiptPayload,
@@ -359,6 +360,17 @@ export function emitEscrowLifecycle(
   for (const room of rooms) {
     liveServer.to(room).emit(event, payload);
   }
+}
+
+/** Broadcast a successful or failed handoff verification to the delivery room. */
+export function emitHandoffEvent(deliveryId: string, payload: HandoffEventPayload): void {
+  if (!liveServer) {
+    logger.warn(
+      `[Socket] handoff_event dropped for delivery=${deliveryId} — Socket.IO server not initialised`,
+    );
+    return;
+  }
+  liveServer.to(`delivery:${deliveryId}`).emit('handoff_event', payload);
 }
 
 /**
