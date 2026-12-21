@@ -42,6 +42,7 @@ export interface IDelivery extends Document {
   estimatedDuration?: number;
   actualDuration?: number;
   proofOfDelivery?: IProofOfDelivery;
+  proofShareCount?: number;
   recipientReceipt?: IRecipientReceipt;
   bundleAttestation?: IBundleAttestationRef;
   handoffTokenHash?: string;
@@ -195,6 +196,7 @@ const DeliverySchema = new Schema<IDelivery>(
     estimatedDuration: { type: Number },
     actualDuration: { type: Number },
     proofOfDelivery: { type: Schema.Types.Mixed },
+    proofShareCount: { type: Number, default: 0, min: 0 },
     recipientReceipt: { type: Schema.Types.Mixed },
     bundleAttestation: { type: Schema.Types.Mixed },
     handoffTokenHash: { type: String, select: false },

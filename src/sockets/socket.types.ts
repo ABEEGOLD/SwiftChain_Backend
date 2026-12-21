@@ -19,6 +19,17 @@ export interface DeliveryStatusUpdatedPayload {
   occurredAt?: string;
 }
 
+export interface HandoffEventPayload {
+  deliveryId: string;
+  event: 'handoff.verified' | 'handoff.failed';
+  outcome: 'verified' | 'failed';
+  reason?: string;
+  proofReference?: string;
+  verificationReference?: string;
+  handoffTokenHash?: string;
+  occurredAt: string;
+}
+
 /**
  * Metadata stored for each active socket connection.
  */
@@ -220,6 +231,7 @@ export interface ServerToClientEvents {
   auth_refresh_ack: (payload: AuthRefreshAckPayload) => void;
   /** Push a chain-confirmed delivery status change to a delivery room. */
   delivery_status_updated: (payload: DeliveryStatusUpdatedPayload) => void;
+  handoff_event: (payload: HandoffEventPayload) => void;
   /** A chat message broadcast to a delivery room. */
   message: (payload: ChatMessageBroadcast) => void;
   /** A participant started/stopped typing in a delivery room. */
