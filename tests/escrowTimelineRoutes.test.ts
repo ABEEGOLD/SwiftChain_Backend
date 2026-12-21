@@ -1,24 +1,30 @@
 /**
  * HTTP contract tests for the escrow activity timeline endpoints (#350).
  *
- * The escrow router is mounted on a bare Express app under the same
- * `/api/v1/escrow` prefix the root router uses, with the project's real
- * `authenticate` middleware and `errorHandler`. Data is served from a real
- * MongoDB instance through the real repository and service.
- *
- * Note: `src/app.ts` itself is not imported. On `main` it transitively imports
- * `src/services/eventPoller.ts`, which currently fails to parse (see the PR
- * description), so mounting the router directly is the only way to exercise
- * the real HTTP stack until that regression is fixed.
+ * Requests go through the real `src/app`, so the versioned route prefix,
+ * `authenticate` middleware, response envelope and `errorHandler` are all the
+ * production ones. Data is served from a real MongoDB instance through the
+ * real repository and service.
  */
 
-import express, { type Express } from 'express';
 import request from 'supertest';
+
+jest.mock('../src/config/database', () => ({
+  connectDatabase: jest.fn(),
+  disconnectDatabase: jest.fn(),
+  waitForActiveTransactions: jest.fn(),
+}));
+
+jest.mock('../src/config/redis', () => ({
+  withLock: jest.fn(async (_r: string, fn: () => Promise<unknown>) => fn()),
+  withLocks: jest.fn(async (_r: string[], fn: () => Promise<unknown>) => fn()),
+  getRedisClient: jest.fn(() => null),
+  redisClient: null,
+  redlock: { on: jest.fn() },
+}));
 import jwt from 'jsonwebtoken';
 import mongoose, { Types } from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
-import escrowRoutes from '../src/routes/escrow.routes';
-import errorHandler from '../src/middleware/errorHandler';
 import env from '../src/config/env';
 import Escrow, { EscrowStatus } from '../src/models/Escrow';
 import EventCorrelation from '../src/models/EventCorrelation';
@@ -27,6 +33,7 @@ import User from '../src/models/User';
 import { UserRole } from '../src/interfaces/IUser';
 import { sorobanService } from '../src/blockchain/soroban.service';
 import { ESCROW_TIMELINE_SCHEMA_VERSION } from '../src/services/escrowTimelineService';
+import app from '../src/app';
 
 jest.mock('../src/config/database', () => ({
   connectDatabase: jest.fn(),
@@ -44,7 +51,6 @@ const CONTRACT_ID = 'CROUTETIMELINECONTRACT000000000000000000000000000000000001'
 const NETWORK_LEDGER = 2_000_000;
 
 let mongoServer: MongoMemoryServer;
-let app: Express;
 let token: string;
 let escrowId: string;
 let deliveryId: string;
@@ -54,11 +60,6 @@ beforeAll(async () => {
   mongoServer = await MongoMemoryServer.create();
   await mongoose.connect(mongoServer.getUri());
   await Promise.all([Escrow.init(), EventCorrelation.init(), EventLog.init()]);
-
-  app = express();
-  app.use(express.json());
-  app.use('/api/v1/escrow', escrowRoutes);
-  app.use(errorHandler);
 
   const user = await User.create({
     firstName: 'Timeline',
