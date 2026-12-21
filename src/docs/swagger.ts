@@ -131,6 +131,7 @@ const annotatedRouteFiles = [
   'healthRoutes',
   'metricsRoutes',
   'onboardingRoutes',
+  'proofOfDeliveryRoutes',
   'socketMetricsRoutes',
   'transactionRoutes',
 ];
