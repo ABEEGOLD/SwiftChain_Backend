@@ -33,6 +33,7 @@ import { nextEventLogRetryAt } from '../utils/eventLogBackoff';
 import { computeEventHashFromRpcEvent } from '../utils/eventHash';
 import { handleEscrowFundedEvent } from '../indexer/escrowHandlers';
 import { eventCorrelationService, extractEntityFromRpcEvent } from './eventCorrelationService';
+import prometheusMetricsService from './prometheusMetricsService';
 import type { SorobanGetEventsRequest } from './providers/sorobanRpcClient';
 import { defaultSorobanRpcClient } from './providers/adapters';
 import { contractAbiService } from './contractAbiService';
@@ -535,16 +536,6 @@ export class EventPoller implements EventReplayer {
         entityId: entityIdFromEvent(event),
       };
 
-      if (record.status !== 'pending') {
-        indexerLog('debug', '[EventPoller] Duplicate event skipped', context, {
-          topic,
-          transactionHash,
-          recordedStatus: record.status,
-        });
-        outcomes.push('duplicates');
-        continue;
-      }
-
       const prepared = uniqueEvents.get(key);
       if (!prepared) {
         throw new Error(`Missing prepared event data for transaction ${transactionHash}`);
@@ -559,6 +550,16 @@ export class EventPoller implements EventReplayer {
           recordedPayloadHash,
           payloadHash,
         );
+      }
+
+      if (record.status !== 'pending') {
+        indexerLog('debug', '[EventPoller] Duplicate event skipped', context, {
+          topic,
+          transactionHash,
+          recordedStatus: record.status,
+        });
+        outcomes.push('duplicates');
+        continue;
       }
 
       indexerLog('debug', '[EventPoller] Dispatching event to handler', context, {
@@ -654,6 +655,7 @@ export class EventPoller implements EventReplayer {
         .then(
           () => undefined,
           (error: unknown) => {
+            prometheusMetricsService.recordIndexerIngestionError();
             indexerLog(
               'error',
               '[EventPoller] Cycle failed',
