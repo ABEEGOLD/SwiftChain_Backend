@@ -150,11 +150,16 @@ version negotiation, v1 migration path, and examples are defined in
   contract id, on-chain transaction hashes) associated with a delivery. `:id` accepts either the
   delivery `_id` or its business `deliveryId`.
 - `GET /api/v1/escrow/contract/:contractId` - Fetch the escrow record by Soroban contract id.
+- `GET /api/v1/escrow/:escrowId/verification` - Canonical, versioned escrow verification DTO (same shape as the endpoints above).
 - `POST /api/v1/escrow/fund` - Record an on-chain `escrow_funded` event (idempotent).
 - `POST /api/v1/escrow/sync` - Manually trigger an `escrow_funded` indexer poll.
 - `POST /api/v1/escrow/release` - Release an escrow (Redlock-protected).
 - `GET /api/v1/admin/escrows/flagged` - List escrows flagged as expired (admin only).
 - `PATCH /api/v1/admin/escrows/:id/resolve` - Resolve a flagged escrow (admin only).
+
+Escrow verification responses use the canonical DTO documented in
+[`docs/escrow-verification-response-migration.md`](docs/escrow-verification-response-migration.md)
+(migration notes for internal consumers of the old ad-hoc shape).
 
 ### Transactions
 
