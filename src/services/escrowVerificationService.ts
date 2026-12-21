@@ -90,7 +90,7 @@ export class EscrowVerificationService {
     escrow: IEscrow,
     requester: EscrowVerificationRequester,
   ): Promise<EscrowVerificationResponse> {
-    const delivery = await this.assertAccess(escrow, requester);
+    await this.assertAccess(escrow, requester);
 
     let latestLedger: number;
     try {
