@@ -135,6 +135,9 @@ const readMongoPoolSnapshot = (): MongoPoolSnapshot => {
  */
 class PrometheusMetricsService {
   private readonly requestCounters = new Map<string, number>();
+
+  /** Escrow balance mismatches detected against the contract, by asset (#349). */
+  private readonly escrowBalanceMismatches = new Map<string, number>();
   private readonly requestHistograms = new Map<string, HistogramSnapshot>();
   private readonly indexerEventsProcessed = new Map<string, number>();
   private readonly indexerEventsFailed = new Map<string, number>();
@@ -293,6 +296,22 @@ class PrometheusMetricsService {
     this.indexerIngestionErrorsTotal += 1;
   }
 
+  /**
+   * Count an escrow whose locked amount disagreed with the contract balance.
+   *
+   * Only genuine mismatches are counted — an unreadable contract is an
+   * operational failure, not a discrepancy, and must not inflate this series.
+   */
+  public recordEscrowBalanceMismatch(assetCode: string): void {
+    const label = safeMetricLabel(assetCode);
+    this.escrowBalanceMismatches.set(label, (this.escrowBalanceMismatches.get(label) ?? 0) + 1);
+  }
+
+  /** Current mismatch counts by asset. Intended for tests and diagnostics. */
+  public getEscrowBalanceMismatches(): Record<string, number> {
+    return Object.fromEntries(this.escrowBalanceMismatches);
+  }
+
   public recordIndexerLedgerProgress(lastProcessedLedger: number, networkLedger?: number): void {
     if (Number.isFinite(lastProcessedLedger) && lastProcessedLedger >= 0) {
       this.indexerLastProcessedLedger = Math.max(
@@ -383,6 +402,16 @@ class PrometheusMetricsService {
         name + ' ' + (Number.isFinite(value) ? value : 0),
       );
     };
+
+    lines.push(
+      '# HELP swiftchain_escrow_balance_mismatch_total Escrow locked amounts disagreeing with the contract balance.',
+      '# TYPE swiftchain_escrow_balance_mismatch_total counter',
+    );
+    for (const [asset, value] of this.escrowBalanceMismatches) {
+      lines.push(
+        'swiftchain_escrow_balance_mismatch_total' + labelsToString({ asset }) + ' ' + value,
+      );
+    }
 
     lines.push(
       '# HELP swiftchain_http_requests_total Total HTTP requests served by route.',

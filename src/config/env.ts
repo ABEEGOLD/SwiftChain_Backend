@@ -198,6 +198,8 @@ interface EnvConfig {
   SOROBAN_FEE_CONTRACT_READ_MULTIPLIER: number;
   /** TTL (ms) for cached Soroban contract state reads; 0 disables. Default: 5000 */
   SOROBAN_STATE_CACHE_TTL_MS: number;
+  /** Budget for the on-chain balance read during escrow verification. */
+  ESCROW_BALANCE_CHECK_TIMEOUT_MS: number;
   STELLAR_TRANSACTION_TIMEOUT_SECONDS: number;
   /**
    * Secret seed (`S...`) of the account that signs admin contract deploy/init
@@ -551,6 +553,7 @@ const envSchema = z.object({
   SOROBAN_RPC_URLS: z.string().trim().default(''),
   SOROBAN_RPC_PRIMARY_URL: z.string().trim().default(''),
   SOROBAN_RPC_QUARANTINE_MS: z.coerce.number().int().min(100).max(300_000).default(30_000),
+  ESCROW_BALANCE_CHECK_TIMEOUT_MS: z.coerce.number().int().min(100).max(30_000).default(2_000),
   STELLAR_NETWORK_PASSPHRASE: z.string().trim().default(''),
   SOROBAN_RPC_TIMEOUT_MS: z.coerce.number().int().min(1000).default(10000),
   SOROBAN_ESCROW_CONTRACT_ID: z.string().trim().default(''),

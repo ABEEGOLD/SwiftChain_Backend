@@ -1,7 +1,20 @@
 import { z } from 'zod';
 import { EscrowStatus } from '../models/Escrow';
 
-export const ESCROW_VERIFICATION_RESPONSE_VERSION = '1.0' as const;
+export const ESCROW_VERIFICATION_RESPONSE_VERSION = '1.1' as const;
+
+/**
+ * Outcome of comparing the locked amount on record against the balance the
+ * escrow contract actually holds (#349).
+ *
+ * `unavailable` is deliberately distinct from `mismatch`: an unreadable
+ * contract is an operational problem, whereas a mismatch is a money-state
+ * discrepancy that needs an admin. Collapsing the two would turn an RPC
+ * outage into a flood of false alarms and bury the real discrepancies.
+ */
+export const escrowBalanceMatchSchema = z.enum(['match', 'mismatch', 'unavailable']);
+
+export type EscrowBalanceMatch = z.infer<typeof escrowBalanceMatchSchema>;
 
 const isoTimestampSchema = z.string().datetime({ offset: true }).nullable();
 
@@ -41,6 +54,20 @@ export const escrowVerificationResponseSchema = z
         amount: z.number().finite().nonnegative(),
         assetCode: z.string().trim().min(1),
         assetIssuer: z.string().nullable(),
+        /**
+         * Whether the contract's own balance agrees with `amount` (#349).
+         * Added in v1.1.
+         */
+        balanceMatch: escrowBalanceMatchSchema,
+        /**
+         * Contract balance in stroops, as a string so precision survives
+         * values beyond `Number.MAX_SAFE_INTEGER`. Null when unreadable.
+         */
+        onChainBalance: z.string().regex(/^\d+$/).nullable(),
+        /** `amount` expressed in stroops, for a like-for-like comparison. */
+        localBalance: z.string().regex(/^\d+$/).nullable(),
+        /** Why the comparison failed or how the figures differed. */
+        balanceReason: z.string().nullable(),
       })
       .strict(),
     /** HMAC attestation for a fresh proof; null when the proof is stale. */

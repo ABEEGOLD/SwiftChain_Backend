@@ -17,6 +17,7 @@ import {
 import type { ISorobanRpcClient } from './providers/sorobanRpcClient';
 import { defaultSorobanRpcClient } from './providers/adapters';
 import { stellarConfig } from '../config/stellar';
+import { EscrowBalanceVerifier, escrowBalanceVerifier } from './escrowBalanceVerifier';
 import env from '../config/env';
 import AppError from '../utils/AppError';
 import { webhookService, WebhookService } from './webhookService';
@@ -45,6 +46,7 @@ export class EscrowVerificationService {
     private readonly signingSecret: string = env.ESCROW_VERIFICATION_SIGNING_SECRET,
     private readonly now: () => Date = (): Date => new Date(),
     private readonly webhooks: WebhookService = webhookService,
+    private readonly balanceVerifier: EscrowBalanceVerifier = escrowBalanceVerifier,
   ) {}
 
   async getByEscrowId(
@@ -191,6 +193,8 @@ export class EscrowVerificationService {
       );
     }
 
+    const balanceCheck = await this.balanceVerifier.check(escrow, assetCode);
+
     const unsigned = {
       version: ESCROW_VERIFICATION_RESPONSE_VERSION,
       status: escrow.status,
@@ -213,6 +217,10 @@ export class EscrowVerificationService {
         amount: escrow.amount,
         assetCode,
         assetIssuer: escrow.assetIssuer ?? null,
+        // Inside the signed envelope deliberately: an attestation that the
+        // backend's own figure is self-consistent is worth little, so the
+        // contract comparison is signed along with it (#349).
+        ...balanceCheck,
       },
     };
 
