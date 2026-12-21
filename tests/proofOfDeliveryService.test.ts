@@ -6,10 +6,12 @@
  * Only the storage driver is replaced, since it talks to local disk or S3.
  */
 
+import crypto from 'crypto';
 import mongoose, { Types } from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { StatusCodes } from 'http-status-codes';
 import Delivery, { DeliveryStatus } from '../src/models/Delivery';
+import ProofShare from '../src/models/ProofShare';
 import env from '../src/config/env';
 import {
   ProofOfDeliveryService,
@@ -19,7 +21,12 @@ import {
 const mockUpload = jest.fn();
 
 jest.mock('../src/services/storage.service', () => ({
-  getStorageDriver: jest.fn(() => ({ upload: mockUpload })),
+  getStorageDriver: jest.fn(() => ({
+    upload: mockUpload,
+    getReadUrl: jest.fn(
+      async (_key: string, _expiresInSeconds: number) => 'https://cdn.example.com/proof.jpg',
+    ),
+  })),
 }));
 
 jest.mock('../src/config/logger', () => ({
@@ -48,6 +55,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   await Delivery.deleteMany({});
+  await ProofShare.deleteMany({});
 });
 
 afterAll(async () => {
@@ -234,6 +242,84 @@ describe('ProofOfDeliveryService', () => {
       await expectAppError(
         service.getProofOfDelivery(new Types.ObjectId().toHexString()),
         StatusCodes.NOT_FOUND,
+      );
+    });
+  });
+
+  describe('public proof sharing', () => {
+    const participant = { id: 'driver-1', role: 'driver' };
+
+    const issueShare = async (
+      deliveryId: string,
+    ): Promise<{ shareId: string; deliveryId: string; expires: string; signature: string }> => {
+      const link = await service.issueProofShareLink(deliveryId, participant);
+      const url = new URL(link.url);
+      return {
+        shareId: url.pathname.split('/').pop()!,
+        deliveryId: url.searchParams.get('deliveryId')!,
+        expires: url.searchParams.get('expires')!,
+        signature: url.searchParams.get('signature')!,
+      };
+    };
+
+    it('issues a public link that returns the database-backed verified proof', async () => {
+      const delivery = await createDelivery({ driverId: 'driver-1' });
+      const updated = await service.uploadProofOfDelivery(uploadInput(delivery.id));
+
+      const link = await issueShare(delivery.id);
+      const sharedProof = await service.getSharedProof(link);
+
+      expect(sharedProof).toMatchObject({
+        deliveryId: delivery.id,
+        contentHash: updated.proofOfDelivery?.contentHash,
+        payload: { deliveryId: delivery.id, photoHash: updated.proofOfDelivery?.contentHash },
+      });
+    });
+
+    it('rejects tampered signatures and expired links', async () => {
+      const delivery = await createDelivery({ driverId: 'driver-1' });
+      await service.uploadProofOfDelivery(uploadInput(delivery.id));
+      const link = await issueShare(delivery.id);
+
+      await expectAppError(
+        service.getSharedProof({ ...link, signature: `${link.signature.slice(0, -1)}0` }),
+        StatusCodes.NOT_FOUND,
+      );
+      await ProofShare.updateOne({ shareId: link.shareId }, { $set: { expiresAt: new Date(0) } });
+      const expiredSignature = crypto
+        .createHmac('sha256', env.POD_ATTESTATION_SECRET)
+        .update(`${link.shareId}.${link.deliveryId}.0`)
+        .digest('hex');
+      await expectAppError(
+        service.getSharedProof({ ...link, expires: '0', signature: expiredSignature }),
+        StatusCodes.GONE,
+      );
+    });
+
+    it('revokes an issued link and enforces participant authorization', async () => {
+      const delivery = await createDelivery({ driverId: 'driver-1' });
+      await service.uploadProofOfDelivery(uploadInput(delivery.id));
+      const link = await issueShare(delivery.id);
+
+      await expectAppError(
+        service.revokeProofShareLink(delivery.id, link.shareId, { id: 'outsider', role: 'user' }),
+        StatusCodes.FORBIDDEN,
+      );
+      await service.revokeProofShareLink(delivery.id, link.shareId, participant);
+      await expectAppError(service.getSharedProof(link), StatusCodes.GONE);
+    });
+
+    it('allows admins and enforces the per-delivery issuance quota', async () => {
+      const delivery = await createDelivery({ driverId: 'driver-1' });
+      await service.uploadProofOfDelivery(uploadInput(delivery.id));
+      await service.issueProofShareLink(delivery.id, { id: 'admin-1', role: 'admin' });
+
+      for (let count = 1; count < env.POD_SHARE_MAX_LINKS_PER_DELIVERY; count += 1) {
+        await service.issueProofShareLink(delivery.id, participant);
+      }
+      await expectAppError(
+        service.issueProofShareLink(delivery.id, participant),
+        StatusCodes.TOO_MANY_REQUESTS,
       );
     });
   });

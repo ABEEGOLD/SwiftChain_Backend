@@ -16,15 +16,17 @@ export class AuditService {
   private queue: Array<Record<string, unknown>> = [];
 
   async recordHandoffScan(input: HandoffScanInput): Promise<void> {
-    const targetId = input.deliveryId && Types.ObjectId.isValid(input.deliveryId)
-      ? new Types.ObjectId(input.deliveryId)
-      : null;
+    const targetId =
+      input.deliveryId && Types.ObjectId.isValid(input.deliveryId)
+        ? new Types.ObjectId(input.deliveryId)
+        : null;
 
     this.queue.push({
       action: 'handoff.scan',
-      actor: input.actorId && Types.ObjectId.isValid(input.actorId)
-        ? new Types.ObjectId(input.actorId)
-        : null,
+      actor:
+        input.actorId && Types.ObjectId.isValid(input.actorId)
+          ? new Types.ObjectId(input.actorId)
+          : null,
       targetType: 'Delivery',
       targetId,
       description: `Handoff scan ${input.outcome}`,
@@ -61,7 +63,11 @@ export class AuditService {
     }
 
     const [items, total] = await Promise.all([
-      AuditLog.find(query).sort({ createdAt: -1 }).skip((page - 1) * limit).limit(limit).lean(),
+      AuditLog.find(query)
+        .sort({ createdAt: -1 })
+        .skip((page - 1) * limit)
+        .limit(limit)
+        .lean(),
       AuditLog.countDocuments(query),
     ]);
 
