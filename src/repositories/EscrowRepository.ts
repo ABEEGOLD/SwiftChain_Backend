@@ -1,5 +1,5 @@
 import { Types } from 'mongoose';
-import Escrow, { EscrowStatus, IEscrow } from '../models/Escrow';
+import Escrow, { EscrowStatus, IEscrow, IEscrowTransaction } from '../models/Escrow';
 import { BaseRepository } from './BaseRepository';
 import { ReadOptions, WriteOptions } from './types';
 
