@@ -160,8 +160,19 @@ PATCH /api/v1/deliveries/:id/assign-driver
 PATCH /api/v1/deliveries/:id/archive
 PATCH /api/v1/deliveries/:id/restore
 GET   /api/v1/deliveries/:id/qrcode
+POST  /api/v1/deliveries/:id/handoff/verify
 PUT   /api/v1/deliveries/:id/status
 ```
+
+### QR handoff content contract
+
+The REST prefix is `/api/v1`, while QR payload format versioning is carried in the QR content
+itself. The QR handoff contract is documented in
+[`qr-handoff-spec.md`](./qr-handoff-spec.md).
+
+QR v2 uses `v: 2` and `contract: "swiftchain.handoff"`; v1 remains supported only as a
+compatibility input during the documented rollout and deprecation window. Clients must not infer
+QR format version from the `/api/v1` route prefix.
 
 ### Transactions
 

@@ -302,6 +302,45 @@ export class WebhookService {
     }
   }
 
+  /** Dispatch a handoff verification or failure event to merchant webhooks. */
+  async dispatchHandoffEvent(
+    delivery: IDelivery,
+    event: WebhookEvent.HANDOFF_VERIFIED | WebhookEvent.HANDOFF_FAILED,
+    details: { reason?: string; proofReference?: string; verificationReference?: string } = {},
+  ): Promise<void> {
+    const merchantId = delivery.sender ?? delivery.userId;
+    if (!merchantId || !Types.ObjectId.isValid(String(merchantId))) {
+      logger.debug(
+        `[WebhookService] Delivery ${String(delivery._id)} has no identifiable merchant; skipping`,
+      );
+      return;
+    }
+
+    try {
+      const subscriptions = await WebhookSubscription.find({
+        merchantId,
+        isActive: true,
+        events: event,
+      }).select('+secret');
+
+      if (subscriptions.length === 0) return;
+
+      const payload = this.buildHandoffPayload(delivery, event, details);
+      await Promise.all(
+        subscriptions.map((webhook) =>
+          webhook.allowBatch
+            ? this.queueBatchedAttempt(webhook, event, delivery, payload)
+            : this.createAndSendAttempt(webhook, event, delivery, payload),
+        ),
+      );
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error';
+      logger.error(
+        `[WebhookService] Handoff dispatch failed for delivery=${String(delivery._id)}: ${message}`,
+      );
+    }
+  }
+
   /** Create the attempt record, then perform the first send. */
   private async createAndSendAttempt(
     webhook: IWebhookSubscription,
@@ -618,6 +657,44 @@ export class WebhookService {
         trackingNumber: delivery.trackingNumber,
         status,
         driverId: delivery.driverId,
+      },
+    };
+  }
+
+  private buildHandoffPayload(
+    delivery: IDelivery,
+    event: WebhookEvent.HANDOFF_VERIFIED | WebhookEvent.HANDOFF_FAILED,
+    details: { reason?: string; proofReference?: string; verificationReference?: string },
+  ): Record<string, unknown> {
+    const proofReference =
+      details.proofReference ??
+      delivery.proofOfDelivery?.contentHash ??
+      delivery.proofOfDelivery?.imageUrl ??
+      delivery.handoffTokenHash ??
+      String(delivery._id);
+
+    return {
+      event,
+      schemaVersion: DEFAULT_WEBHOOK_SCHEMA_VERSION,
+      timestamp: new Date().toISOString(),
+      data: {
+        deliveryId: String(delivery._id),
+        trackingNumber: delivery.trackingNumber,
+        status: delivery.status,
+        driverId: delivery.driverId,
+        outcome: event === WebhookEvent.HANDOFF_VERIFIED ? 'verified' : 'failed',
+        reason: details.reason,
+        proofReference,
+        verificationReference:
+          details.verificationReference ?? delivery.handoffTokenUsedAt?.toISOString(),
+        handoffTokenHash: delivery.handoffTokenHash,
+        proofOfDelivery: delivery.proofOfDelivery
+          ? {
+              contentHash: delivery.proofOfDelivery.contentHash,
+              imageUrl: delivery.proofOfDelivery.imageUrl,
+              signedPayload: delivery.proofOfDelivery.signedPayload,
+            }
+          : undefined,
       },
     };
   }

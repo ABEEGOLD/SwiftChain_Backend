@@ -21,6 +21,7 @@ import {
 import { Page } from '../repositories/types';
 import { IPushProvider, PushResult } from './push/pushProvider';
 import { fcmProvider } from './push/fcmProvider';
+import Fleet from '../models/Fleet';
 
 /**
  * Maps a delivery status onto the notification event it raises.
@@ -58,6 +59,14 @@ const EVENT_COPY: Record<NotificationEvent, { title: string; body: (ref: string)
   [NotificationEvent.DELIVERY_CANCELLED]: {
     title: 'Delivery cancelled',
     body: (ref) => `Delivery ${ref} has been cancelled.`,
+  },
+  [NotificationEvent.HANDOFF_VERIFIED]: {
+    title: 'Handoff verified',
+    body: (ref) => `Handoff for delivery ${ref} was verified successfully.`,
+  },
+  [NotificationEvent.HANDOFF_FAILED]: {
+    title: 'Handoff failed',
+    body: (ref) => `Handoff for delivery ${ref} failed. See the failure reason for details.`,
   },
   [NotificationEvent.MERCHANT_ONBOARDED]: {
     title: 'Welcome to SwiftChain',
@@ -130,7 +139,7 @@ export class NotificationService {
       return [];
     }
 
-    const recipients = this.resolveRecipients(delivery);
+    const recipients = await this.resolveRecipients(delivery);
     if (recipients.length === 0) {
       logger.warn(
         `[NotificationService] No identifiable recipients for delivery=${String(delivery._id)}`,
@@ -153,6 +162,70 @@ export class NotificationService {
             status,
             event,
             ...(delivery.trackingNumber ? { trackingNumber: delivery.trackingNumber } : {}),
+          },
+          deliveryId: delivery._id as Types.ObjectId,
+        }),
+      ),
+    );
+
+    return results.filter((record): record is INotification => record !== null);
+  }
+
+  /** Notify all involved parties that a handoff QR was verified. */
+  async notifyHandoffVerified(delivery: IDelivery): Promise<INotification[]> {
+    const event = NotificationEvent.HANDOFF_VERIFIED;
+    const copy = EVENT_COPY[event];
+    const recipients = await this.resolveRecipients(delivery);
+    const reference = delivery.trackingNumber ?? String(delivery._id);
+    const proofReference = this.buildProofReference(delivery);
+
+    const results = await Promise.all(
+      recipients.map((userId) =>
+        this.dispatch({
+          userId,
+          event,
+          title: copy.title,
+          body: copy.body(reference),
+          data: {
+            deliveryId: String(delivery._id),
+            trackingNumber: delivery.trackingNumber ?? '',
+            event,
+            outcome: 'verified',
+            proofReference,
+            verificationReference: delivery.handoffTokenUsedAt?.toISOString() ?? '',
+            handoffTokenHash: delivery.handoffTokenHash ?? '',
+          },
+          deliveryId: delivery._id as Types.ObjectId,
+        }),
+      ),
+    );
+
+    return results.filter((record): record is INotification => record !== null);
+  }
+
+  /** Notify all involved parties that a handoff attempt failed. */
+  async notifyHandoffFailed(delivery: IDelivery, reason: string): Promise<INotification[]> {
+    const event = NotificationEvent.HANDOFF_FAILED;
+    const copy = EVENT_COPY[event];
+    const recipients = await this.resolveRecipients(delivery);
+    const reference = delivery.trackingNumber ?? String(delivery._id);
+    const proofReference = this.buildProofReference(delivery);
+
+    const results = await Promise.all(
+      recipients.map((userId) =>
+        this.dispatch({
+          userId,
+          event,
+          title: copy.title,
+          body: `${copy.body(reference)} Reason: ${reason}`,
+          data: {
+            deliveryId: String(delivery._id),
+            trackingNumber: delivery.trackingNumber ?? '',
+            event,
+            outcome: 'failed',
+            reason,
+            proofReference,
+            handoffTokenHash: delivery.handoffTokenHash ?? '',
           },
           deliveryId: delivery._id as Types.ObjectId,
         }),
@@ -352,13 +425,58 @@ export class NotificationService {
    * notification targets. Duplicates are removed so a user who is both sender
    * and driver is notified once.
    */
-  private resolveRecipients(delivery: IDelivery): string[] {
+  private async resolveRecipients(delivery: IDelivery): Promise<string[]> {
     const candidates = [delivery.sender, delivery.userId, delivery.driverId]
       .filter((value): value is NonNullable<typeof value> => Boolean(value))
       .map((value) => String(value))
       .filter((value) => Types.ObjectId.isValid(value));
 
+    if (delivery.recipient) {
+      const recipientId = String(delivery.recipient);
+      if (Types.ObjectId.isValid(recipientId)) candidates.push(recipientId);
+    }
+
+    try {
+      const fleetIds = candidates.filter((value) => Types.ObjectId.isValid(value));
+      if (fleetIds.length > 0) {
+        const objectIds = fleetIds.map((value) => new Types.ObjectId(value));
+        const fleets = await Fleet.find({
+          $or: [
+            { ownerId: { $in: objectIds } },
+            { 'members.userId': { $in: objectIds } },
+            { drivers: { $in: objectIds } },
+          ],
+          isActive: true,
+        }).select('ownerId members.userId drivers');
+
+        for (const fleet of fleets) {
+          candidates.push(String(fleet.ownerId));
+          for (const member of fleet.members ?? []) {
+            candidates.push(String(member.userId));
+          }
+          for (const driverId of fleet.drivers ?? []) {
+            candidates.push(String(driverId));
+          }
+        }
+      }
+    } catch (error) {
+      logger.warn(
+        `[NotificationService] Fleet recipient lookup failed for delivery=${String(
+          delivery._id,
+        )}: ` + (error instanceof Error ? error.message : 'Unknown error'),
+      );
+    }
+
     return [...new Set(candidates)];
+  }
+
+  private buildProofReference(delivery: IDelivery): string {
+    return (
+      delivery.proofOfDelivery?.contentHash ??
+      delivery.proofOfDelivery?.imageUrl ??
+      delivery.handoffTokenHash ??
+      String(delivery._id)
+    );
   }
 
   // ── User-facing preference management ─────────────────────────────────────
