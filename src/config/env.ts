@@ -333,6 +333,11 @@ interface EnvConfig {
   ESCROW_PROOF_EXPORT_RATE_LIMIT_MAX: number;
   /** Proof-export rate-limit window (ms). Default: 900000 */
   ESCROW_PROOF_EXPORT_RATE_LIMIT_WINDOW_MS: number;
+  // ── Escrow release pre-approval ────────────────────────────────────────────
+  /** HMAC key the release pre-approval token is signed with. */
+  ESCROW_PREAPPROVAL_SECRET: string;
+  /** Lifetime (s) of a release pre-approval token. Default: 300 */
+  ESCROW_PREAPPROVAL_TTL_SECONDS: number;
 
   // ── Admin dashboard ──────────────────────────────────────────────────────
   /** TTL (s) of the Redis cache for aggregated admin dashboard metrics. Default: 60 */
@@ -655,6 +660,9 @@ const envSchema = z.object({
   ESCROW_PROOF_EXPORT_RATE_LIMIT_WINDOW_MS: numeric(
     z.coerce.number().int().min(1000).max(86400000).default(900000),
   ),
+  // ── Escrow release pre-approval ────────────────────────────────────────────
+  ESCROW_PREAPPROVAL_SECRET: z.string().trim().min(16).default('change_me_in_prod_change_me'),
+  ESCROW_PREAPPROVAL_TTL_SECONDS: numeric(z.coerce.number().int().min(30).max(3600).default(300)),
 
   // ── Admin dashboard ──────────────────────────────────────────────────────
   /** TTL (s) of the Redis cache for aggregated admin dashboard metrics. Default: 60 */
