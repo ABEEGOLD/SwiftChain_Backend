@@ -269,6 +269,7 @@ interface EnvConfig {
   // ── Handoff QR security ────────────────────────────────────────────────────
   QR_TOKEN_TTL_SECONDS: number;
   QR_TOKEN_SECRET: string;
+  QR_V1_ALLOWED: boolean;
 
   // ── Proof of delivery ──────────────────────────────────────────────────────
   PROOF_OF_DELIVERY_MAX_SIZE_MB: number;
@@ -552,6 +553,13 @@ const envSchema = z.object({
   // ── Handoff QR security ────────────────────────────────────────────────────
   QR_TOKEN_TTL_SECONDS: numeric(z.coerce.number().int().min(1).max(86400).default(1800)),
   QR_TOKEN_SECRET: z.string().trim().min(16).default('change_me_in_prod_change_me'),
+  QR_V1_ALLOWED: z.preprocess(
+    blankToUndefined,
+    z
+      .enum(['true', 'false'])
+      .default('true')
+      .transform((value) => value === 'true'),
+  ),
 
   // ── Proof of delivery ──────────────────────────────────────────────────────
   PROOF_OF_DELIVERY_MAX_SIZE_MB: numeric(z.coerce.number().int().min(1).default(8)),

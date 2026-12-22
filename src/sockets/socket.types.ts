@@ -1,5 +1,6 @@
 import { Socket } from 'socket.io';
 import type { EscrowVerificationProof } from '../interfaces/escrowVerification';
+import type { ContractEventFrame, ContractEventUpdatedFrame } from './eventContracts';
 
 /**
  * Payload broadcast to a delivery room when the escrow indexer confirms a
@@ -246,6 +247,10 @@ export interface ServerToClientEvents {
   /** Push an indexer-confirmed escrow release to delivery participants. */
   escrow_released: (payload: EscrowLifecycleSocketPayload) => void;
   handoff_event: (payload: HandoffEventPayload) => void;
+  /** Live decoded Soroban contract event with proof and confirmation metadata. */
+  contract_event: (payload: ContractEventFrame) => void;
+  /** Confirmation-count / verdict update for a previously emitted contract event. */
+  contract_event_updated: (payload: ContractEventUpdatedFrame) => void;
   /** A chat message broadcast to a delivery room. */
   message: (payload: ChatMessageBroadcast) => void;
   /** A participant started/stopped typing in a delivery room. */
