@@ -43,6 +43,12 @@ jest.mock('../src/config/stellar', () => ({
   createSorobanRpcClient: jest.fn(),
 }));
 
+// The connection handler transitively pulls in eventSchemas -> @stellar/stellar-sdk,
+// whose horizon axios client cannot be constructed under jest once axios is mocked.
+jest.mock('../src/sockets/connectionHandler', () => ({
+  emitDeliveryStatusUpdated: jest.fn(),
+}));
+
 const mockedAxios = axios as jest.Mocked<typeof axios>;
 
 afterEach(() => {
