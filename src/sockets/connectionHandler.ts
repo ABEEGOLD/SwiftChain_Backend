@@ -31,8 +31,18 @@ import {
   emitOrderedContractEventsToRooms,
   parseDeliveryRoom,
 } from './deliveryRooms';
-import { ContractEventFrame, ContractEventUpdatedFrame } from './eventContracts';
-import { eventFeedService } from '../services/eventFeedService';
+import {
+  ContractEventFrame,
+  ContractEventUpdatedFrame,
+  ContractSocketEventName,
+} from './eventContracts';
+import {
+  topicSubscriptionManager,
+  TopicSubscribePayload,
+  TopicSubscriptionAck,
+} from './topicSubscriptions';
+import { backpressureManager } from './backpressure';
+import { eventFeedService, ReplayFromCursorResult } from '../services/eventFeedService';
 import jwt from 'jsonwebtoken';
 
 /**
@@ -95,6 +105,26 @@ export function initializeSocketServer(httpServer: HttpServer): TypedServer {
     // Register the connection in the service layer with token expiration
     socketService.registerConnection(socket, userId, tokenExp);
 
+    // Register per-connection backpressure policy (#403)
+    backpressureManager.registerConnection(socket.id, (reason) => {
+      socket.emit('disconnect_notice', {
+        socketId: socket.id,
+        userId: socket.data.userId,
+        reason,
+        connectedDurationMs: Date.now() - socket.data.connectedAt,
+      });
+      socket.disconnect(true);
+    });
+
+    // Issue initial opaque feed cursor and replay missed events if reconnecting with cursor (#404)
+    const initialCursor = eventFeedService.issueCursor({ connectionId: socket.id });
+    socket.emit('feed_cursor', initialCursor);
+
+    const handshakeCursor = extractFeedCursor(socket);
+    if (handshakeCursor) {
+      void replayCursorForSocket(socket, handshakeCursor);
+    }
+
     // ── offline sync handler ─────────────────────────────────────────────────
     registerSyncHandler(socket);
 
@@ -131,7 +161,49 @@ export function initializeSocketServer(httpServer: HttpServer): TypedServer {
     // ── pong handler ────────────────────────────────────────────────────────
     socket.on('pong', (payload: PongPayload) => {
       socketService.handlePong(socket, payload);
+      if (typeof payload?.latency === 'number') {
+        backpressureManager.recordLatency(socket.id, payload.latency, (buffered) => {
+          socket.emit(buffered.eventName as ContractSocketEventName, buffered.payload as never);
+        });
+      }
     });
+
+    // ── topic-based subscribe/unsubscribe (#402) ─────────────────────────────
+    socket.on(
+      'subscribe',
+      (payload: TopicSubscribePayload, ack?: (res: TopicSubscriptionAck) => void) => {
+        const result = topicSubscriptionManager.subscribe(socket.id, payload);
+        socket.emit('subscribe_ack', result);
+        if (typeof ack === 'function') {
+          ack(result);
+        }
+      },
+    );
+
+    socket.on(
+      'unsubscribe',
+      (payload: TopicSubscribePayload, ack?: (res: TopicSubscriptionAck) => void) => {
+        const result = topicSubscriptionManager.unsubscribe(socket.id, payload);
+        socket.emit('unsubscribe_ack', result);
+        if (typeof ack === 'function') {
+          ack(result);
+        }
+      },
+    );
+
+    // ── cursor-based event feed resume (#404) ────────────────────────────────
+    socket.on(
+      'feed:resume',
+      async (
+        payload: { cursor: string; limit?: number },
+        ack?: (res: ReplayFromCursorResult) => void,
+      ) => {
+        const result = await replayCursorForSocket(socket, payload?.cursor, payload?.limit);
+        if (typeof ack === 'function') {
+          ack(result);
+        }
+      },
+    );
 
     // ── room join tracking ───────────────────────────────────────────────────
     socket.on('join_room', async (room: string) => {
@@ -297,6 +369,8 @@ export function initializeSocketServer(httpServer: HttpServer): TypedServer {
       // Record disconnection in metrics
       socketMetricsService.recordDisconnection();
 
+      topicSubscriptionManager.clearSocket(socket.id);
+      backpressureManager.unregisterConnection(socket.id);
       socketService.handleDisconnect(socket, reason);
     });
 
@@ -495,4 +569,75 @@ function _extractToken(socket: TypedSocket): string | undefined {
   }
 
   return undefined;
+}
+
+function extractFeedCursor(socket: TypedSocket): string | undefined {
+  const auth = socket.handshake.auth as Record<string, unknown>;
+  if (typeof auth?.cursor === 'string' && auth.cursor.trim()) {
+    return auth.cursor.trim();
+  }
+  const queryCursor = socket.handshake.query?.cursor;
+  if (typeof queryCursor === 'string' && queryCursor.trim()) {
+    return queryCursor.trim();
+  }
+  return undefined;
+}
+
+async function replayCursorForSocket(
+  socket: TypedSocket,
+  cursor: string,
+  limit?: number,
+): Promise<ReplayFromCursorResult> {
+  try {
+    const result = await eventFeedService.replayFromCursor(cursor, {
+      limit,
+      connectionId: socket.id,
+    });
+
+    if (!result.success) {
+      socket.emit('feed_error', {
+        code: result.error?.code ?? 'INVALID_CURSOR',
+        message: result.error?.message ?? 'Invalid feed cursor',
+      });
+      return result;
+    }
+
+    let replayedCount = 0;
+    for (const frame of result.frames) {
+      if (!topicSubscriptionManager.matchesTopicFilter(socket.id, frame)) {
+        continue;
+      }
+      socket.emit(ContractSocketEventName.CONTRACT_EVENT, frame);
+      replayedCount += 1;
+    }
+
+    if (result.nextCursor) {
+      socket.emit('feed_cursor', {
+        cursor: result.nextCursor,
+        ledger: result.lastLedger,
+        eventIndex: result.lastEventIndex,
+      });
+    }
+
+    socket.emit('feed_replay_complete', {
+      replayedCount,
+      nextCursor: result.nextCursor,
+      hasMore: result.hasMore,
+    });
+
+    return result;
+  } catch (err) {
+    const message = (err as Error).message || 'Failed to replay events from cursor';
+    logger.error(`[Socket] Cursor replay failed for socketId=${socket.id}: ${message}`);
+    socket.emit('feed_error', { code: 'REPLAY_FAILED', message });
+    return {
+      success: false,
+      frames: [],
+      nextCursor: null,
+      hasMore: false,
+      lastLedger: 0,
+      lastEventIndex: 0,
+      error: { code: 'INVALID_CURSOR', message },
+    };
+  }
 }
