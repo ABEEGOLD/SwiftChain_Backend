@@ -150,6 +150,23 @@ class PrometheusMetricsService {
     bucketCounts: TOKEN_LIFETIME_BUCKETS_SECONDS.map(() => 0),
   };
   private qrV1LegacyUsedTotal = 0;
+  private rpcTimeoutTotal = 0;
+  private rpcCycleBudgetExhaustedTotal = 0;
+  private escrowDriftOpenTotal = 0;
+  private escrowDriftResolvedTotal = 0;
+
+  public recordRpcTimeout(cycleBudgetExhausted = false): void {
+    this.rpcTimeoutTotal += 1;
+    if (cycleBudgetExhausted) this.rpcCycleBudgetExhaustedTotal += 1;
+  }
+
+  public recordEscrowDriftOpened(): void {
+    this.escrowDriftOpenTotal += 1;
+  }
+
+  public recordEscrowDriftResolved(): void {
+    this.escrowDriftResolvedTotal += 1;
+  }
 
   public recordHandoffVerification(
     outcome: ProofVerificationOutcome,
@@ -643,6 +660,22 @@ class PrometheusMetricsService {
       'qr_v1_legacy_used_total',
       'Total legacy v1 QR tokens accepted during v2 migration.',
       this.qrV1LegacyUsedTotal,
+    );
+    counter('rpc_timeout_total', 'Total Soroban RPC calls aborted by a deadline.', this.rpcTimeoutTotal);
+    counter(
+      'rpc_cycle_budget_exhausted_total',
+      'Total indexer cycles aborted after exhausting the overall RPC budget.',
+      this.rpcCycleBudgetExhaustedTotal,
+    );
+    counter(
+      'escrow_drift_open_total',
+      'Total escrow drift alerts opened since process start.',
+      this.escrowDriftOpenTotal,
+    );
+    counter(
+      'escrow_drift_resolved_total',
+      'Total escrow drift alerts resolved since process start.',
+      this.escrowDriftResolvedTotal,
     );
 
     return lines.join('\n') + '\n';

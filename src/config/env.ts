@@ -61,6 +61,9 @@ interface EnvConfig {
   SOROBAN_RPC_RETRY_MAX_MS: number;
   /** Fraction of jitter (0-1) applied to each RPC retry delay. Default: 0.2 */
   SOROBAN_RPC_RETRY_JITTER_RATIO: number;
+  RPC_CALL_TIMEOUT_MS: number;
+  INDEXER_CYCLE_BUDGET_MS: number;
+  RECON_DRIFT_THRESHOLD: number;
   /** Maximum attempts to retry a transaction that fails with tx_bad_seq. Default: 3 */
   STELLAR_BAD_SEQ_MAX_RETRIES: number;
 
@@ -421,6 +424,9 @@ const envSchema = z.object({
   SOROBAN_RPC_RETRY_BASE_MS: z.coerce.number().int().min(50).default(250),
   SOROBAN_RPC_RETRY_MAX_MS: z.coerce.number().int().min(500).default(8000),
   SOROBAN_RPC_RETRY_JITTER_RATIO: z.coerce.number().min(0).max(1).default(0.2),
+  RPC_CALL_TIMEOUT_MS: numeric(z.coerce.number().int().min(100).default(10_000)),
+  INDEXER_CYCLE_BUDGET_MS: numeric(z.coerce.number().int().min(500).default(45_000)),
+  RECON_DRIFT_THRESHOLD: numeric(z.coerce.number().min(0).default(0)),
   STELLAR_BAD_SEQ_MAX_RETRIES: z.coerce.number().int().min(1).max(10).default(3),
 
   // ── Push notifications (Firebase Cloud Messaging) ───────────────────────────

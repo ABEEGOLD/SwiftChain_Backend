@@ -20,7 +20,7 @@
  * ledger to report indexer lag.
  */
 
-import { createHash } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import { rpc as StellarRpc, xdr } from '@stellar/stellar-sdk';
 import EventLog, { IEventLog } from '../models/EventLog';
 import { stellarConfig } from '../config/stellar';
@@ -35,6 +35,8 @@ import { handleEscrowFundedEvent } from '../indexer/escrowHandlers';
 import { eventCorrelationService, extractEntityFromRpcEvent } from './eventCorrelationService';
 import { eventFeedService } from './eventFeedService';
 import type { SorobanGetEventsRequest } from './providers/sorobanRpcClient';
+import { RpcCycleBudget, RpcTimeoutError } from './providers/rpcTimeoutBudget';
+import prometheusMetricsService from './prometheusMetricsService';
 import { defaultSorobanRpcClient } from './providers/adapters';
 import { contractAbiService } from './contractAbiService';
 import {
@@ -60,6 +62,10 @@ export async function resolveStartLedger(): Promise<number> {
     `[EventPoller] Resolved start ledger from event log: ${lastFromEventLog.ledgerSequence + 1}`,
   );
   return lastFromEventLog.ledgerSequence + 1;
+}
+
+export function clampColdStartLedger(configuredLedger: number, networkHead: number): number {
+  return Math.min(Math.max(0, configuredLedger), Math.max(0, networkHead));
 }
 
 export function compareEventOrder(
@@ -239,6 +245,8 @@ export class EventPoller implements EventReplayer {
    */
   async pollOnce(): Promise<PollCycleResult> {
     const { network, rpc } = this.options;
+    const correlationId = randomUUID();
+    const budget = new RpcCycleBudget(env.INDEXER_CYCLE_BUDGET_MS, env.RPC_CALL_TIMEOUT_MS);
 
     if (this.isPaused()) {
       const checkpoint = await IndexerStatus.findOne({ network }).lean();
@@ -257,12 +265,27 @@ export class EventPoller implements EventReplayer {
       };
     }
 
-    const latest = await rpc.getLatestLedger();
+    let latest: { sequence: number };
+    try {
+      latest = await budget.run('getLatestLedger', () => rpc.getLatestLedger());
+    } catch (error) {
+      if (error instanceof RpcTimeoutError) {
+        prometheusMetricsService.recordRpcTimeout(error.kind === 'cycle_budget_exhausted');
+        indexerLog('warn', '[EventPoller] RPC timeout budget aborted cycle', { correlationId }, {
+          operation: error.operation,
+          timeoutKind: error.kind,
+          retryable: error.retryable,
+        });
+      }
+      throw error;
+    }
     const toLedger = latest.sequence;
 
     const checkpoint = await IndexerStatus.findOne({ network }).lean();
-    // With no checkpoint yet, begin at the head rather than replaying history.
-    const fromLedger = checkpoint ? checkpoint.lastProcessedLedger + 1 : toLedger;
+    const bootstrapLedger = checkpoint ? null : await resolveStartLedger();
+    const fromLedger = checkpoint
+      ? checkpoint.lastProcessedLedger + 1
+      : clampColdStartLedger(bootstrapLedger ?? toLedger, toLedger);
 
     const { contractId } = this.options;
     const result: PollCycleResult = {
@@ -279,7 +302,7 @@ export class EventPoller implements EventReplayer {
       indexerLog(
         'debug',
         '[EventPoller] No new ledgers to ingest',
-        { ledgerSeq: toLedger, contractId },
+        { ledgerSeq: toLedger, contractId, correlationId },
         { network, fromLedger, toLedger },
       );
       return result;
@@ -288,12 +311,12 @@ export class EventPoller implements EventReplayer {
     indexerLog(
       'debug',
       '[EventPoller] Ingesting ledger range',
-      { ledgerSeq: fromLedger, contractId },
+      { ledgerSeq: fromLedger, contractId, correlationId },
       { network, fromLedger, toLedger },
     );
 
     let batch: Array<{ subscription: EventSubscription; event: StellarRpc.Api.EventResponse }> = [];
-    for await (const event of this.fetchEvents(fromLedger, toLedger)) {
+    for await (const event of this.fetchEvents(fromLedger, toLedger, budget)) {
       result.fetched += 1;
 
       const subscription = this.subscriptionForEvent(event);
@@ -301,14 +324,14 @@ export class EventPoller implements EventReplayer {
 
       batch.push({ subscription, event });
       if (batch.length >= this.batchSize) {
-        const outcomes = await this.ingestBatch(batch);
+        const outcomes = await this.ingestBatch(batch, correlationId);
         for (const outcome of outcomes) result[outcome] += 1;
         batch = [];
       }
     }
 
     if (batch.length > 0) {
-      const outcomes = await this.ingestBatch(batch);
+      const outcomes = await this.ingestBatch(batch, correlationId);
       for (const outcome of outcomes) result[outcome] += 1;
     }
 
@@ -323,7 +346,7 @@ export class EventPoller implements EventReplayer {
     indexerLog(
       'debug',
       '[EventPoller] Checkpoint advanced',
-      { ledgerSeq: toLedger, contractId },
+      { ledgerSeq: toLedger, contractId, correlationId },
       { network, previousLedger: fromLedger - 1 },
     );
 
@@ -331,7 +354,7 @@ export class EventPoller implements EventReplayer {
     indexerLog(
       result.fetched > 0 ? 'info' : 'debug',
       '[EventPoller] Cycle complete',
-      { ledgerSeq: toLedger, contractId },
+      { ledgerSeq: toLedger, contractId, correlationId },
       { network, ...result },
     );
 
@@ -401,16 +424,18 @@ export class EventPoller implements EventReplayer {
   private async *fetchEvents(
     fromLedger: number,
     toLedger: number,
+    budget?: RpcCycleBudget,
   ): AsyncGenerator<StellarRpc.Api.EventResponse> {
     const { rpc } = this.options;
     let cursor: string | undefined;
 
     for (;;) {
-      const page = await rpc.getEvents(
-        cursor
-          ? { filters: this.filters, cursor, limit: this.batchSize }
-          : { filters: this.filters, startLedger: fromLedger, limit: this.batchSize },
-      );
+      const request = cursor
+        ? { filters: this.filters, cursor, limit: this.batchSize }
+        : { filters: this.filters, startLedger: fromLedger, limit: this.batchSize };
+      const page = budget
+        ? await budget.run('getEvents', () => rpc.getEvents(request))
+        : await rpc.getEvents(request);
 
       if (page.events.length === 0) return;
 
@@ -440,6 +465,7 @@ export class EventPoller implements EventReplayer {
    */
   private async ingestBatch(
     events: Array<{ subscription: EventSubscription; event: StellarRpc.Api.EventResponse }>,
+    correlationId: string | null = null,
   ): Promise<EventOutcome[]> {
     const keyFor = (eventType: string, transactionHash: string): string =>
       JSON.stringify([eventType, transactionHash]);
@@ -537,6 +563,10 @@ export class EventPoller implements EventReplayer {
         eventType,
         contractId: this.options.contractId,
         entityId: entityIdFromEvent(event),
+        correlationId,
+        eventId:
+          uniqueEvents.get(key)?.eventHash ??
+          computeEventHashFromRpcEvent(event, this.options.contractId),
       };
 
       if (record.status !== 'pending') {
