@@ -11,7 +11,7 @@ import { resolveQueryOptions } from '../middlewares/queryMiddleware';
 import type { IUser } from '../interfaces/IUser';
 import AppError from '../utils/AppError';
 import { sendSuccess } from '../utils/responseWrapper';
-import { escrowVerificationService } from '../services/escrowVerificationService';
+import { eventProofVerificationService } from '../services/escrowVerificationService';
 
 const requireAdmin = (req: Request): IUser => {
   const adminUser = (req as Request & { user?: IUser }).user;
@@ -167,7 +167,7 @@ export const verifyEscrow = async (
   next: NextFunction,
 ): Promise<void> => {
   try {
-    const proof = await escrowVerificationService.getVerificationProof(req.params.id);
+    const proof = await eventProofVerificationService.getVerificationProof(req.params.id);
     sendSuccess(
       res,
       proof,

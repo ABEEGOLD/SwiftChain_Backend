@@ -86,6 +86,59 @@ describe('WebhookService - Versioning and Batching (Issue #243)', () => {
   });
 
   describe('Payload Versioning (schemaVersion)', () => {
+    it('dispatches handoff verified and failed events with proof references', async () => {
+      const verifiedWebhook = await webhookService.registerWebhook({
+        merchantId,
+        url: 'https://merchant.example.com/handoff-verified',
+        events: [WebhookEvent.HANDOFF_VERIFIED],
+      });
+      const failedWebhook = await webhookService.registerWebhook({
+        merchantId,
+        url: 'https://merchant.example.com/handoff-failed',
+        events: [WebhookEvent.HANDOFF_FAILED],
+      });
+
+      mockedAxios.post
+        .mockResolvedValueOnce({ status: 200, data: { ok: true } })
+        .mockResolvedValueOnce({ status: 200, data: { ok: true } });
+
+      const delivery = {
+        _id: new Types.ObjectId(),
+        sender: new Types.ObjectId(merchantId),
+        trackingNumber: 'TRK-HANDOFF',
+        status: DeliveryStatus.IN_PROGRESS,
+        driverId: 'DRV-HANDOFF',
+        handoffTokenHash: 'handoff-hash',
+        handoffTokenUsedAt: new Date('2026-12-19T15:51:37.532Z'),
+        proofOfDelivery: {
+          contentHash: 'proof-content-hash',
+          imageUrl: 'https://cdn.example.com/proof.jpg',
+        },
+      } as unknown as IDelivery;
+
+      await webhookService.dispatchHandoffEvent(delivery, WebhookEvent.HANDOFF_VERIFIED, {
+        proofReference: 'proof-content-hash',
+        verificationReference: 'handoff-hash',
+      });
+      await webhookService.dispatchHandoffEvent(delivery, WebhookEvent.HANDOFF_FAILED, {
+        reason: 'QR token has expired',
+        proofReference: 'proof-content-hash',
+      });
+
+      expect(mockedAxios.post).toHaveBeenCalledTimes(2);
+      expect(verifiedWebhook.webhook._id).toBeDefined();
+      expect(failedWebhook.webhook._id).toBeDefined();
+
+      const firstPayload = mockedAxios.post.mock.calls[0][1] as Record<string, unknown>;
+      const secondPayload = mockedAxios.post.mock.calls[1][1] as Record<string, unknown>;
+      expect(firstPayload.event).toBe(WebhookEvent.HANDOFF_VERIFIED);
+      expect((firstPayload.data as Record<string, unknown>).proofReference).toBe(
+        'proof-content-hash',
+      );
+      expect(secondPayload.event).toBe(WebhookEvent.HANDOFF_FAILED);
+      expect((secondPayload.data as Record<string, unknown>).reason).toBe('QR token has expired');
+    });
+
     it('dispatches single-event payload with schemaVersion 1.0 and valid signature', async () => {
       const { webhook, secret } = await webhookService.registerWebhook({
         merchantId,

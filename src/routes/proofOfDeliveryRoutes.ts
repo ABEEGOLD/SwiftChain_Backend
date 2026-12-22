@@ -5,6 +5,9 @@ import authenticate from '../middleware/authenticate';
 import {
   uploadProofOfDeliveryHandler,
   getProofOfDeliveryHandler,
+  shareProofOfDeliveryHandler,
+  getSharedProofOfDeliveryHandler,
+  revokeProofShareLinkHandler,
 } from '../controllers/proofOfDeliveryController';
 import { ALLOWED_PROOF_MIME_TYPES } from '../services/proofOfDeliveryService';
 import env from '../config/env';
@@ -33,6 +36,8 @@ const upload = multer({
   },
 });
 
+router.get('/proof/share/:shareId', getSharedProofOfDeliveryHandler);
+
 router.use(authenticate);
 
 /**
@@ -48,5 +53,8 @@ router.post('/:id/proof-of-delivery', upload.single('file'), uploadProofOfDelive
  * @access  Authenticated
  */
 router.get('/:id/proof-of-delivery', getProofOfDeliveryHandler);
+
+router.post('/:id/proof/share', shareProofOfDeliveryHandler);
+router.delete('/:id/proof/share/:shareId', revokeProofShareLinkHandler);
 
 export default router;

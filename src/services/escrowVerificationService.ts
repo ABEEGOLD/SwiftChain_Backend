@@ -302,5 +302,6 @@ export class EscrowVerificationService {
   }
 }
 
-export const escrowVerificationService = new EscrowVerificationService();
-export default escrowVerificationService;
+export const eventProofVerificationService = new EscrowVerificationService();
+export const escrowVerificationService = eventProofVerificationService;
+export default eventProofVerificationService;
