@@ -314,6 +314,19 @@ A successful rollout must not shorten a previously issued v1 token's effective e
 a v1 token reusable. Any secret rotation must support overlap for the complete maximum
 generation-to-verification window or force immediate invalidation of outstanding QR codes.
 
+### Feature flag & sunset policy
+
+- **Feature flag (`QR_V1_ALLOWED`)**: Defaults to `true`. While enabled, `src/services/qrTokenService.ts`
+  routes legacy v1 HMAC tokens through the v1 verification path, logs a structured `qr_v1_legacy_used`
+  warning, and increments the `qr_v1_legacy_used_total` Prometheus counter. Verification responses
+  include `tokenVersion: 1` and `legacy: true` for v1 tokens (`tokenVersion: 2`, `legacy: false` for v2).
+- **Sunset date policy**:
+  1. Monitor `qr_v1_legacy_used_total` and `qr_v1_legacy_used` logs until v1 traffic drops to zero
+     for at least one full maximum token TTL window (24 hours / 86,400 seconds) after all clients
+     have upgraded to v2 generation.
+  2. Announce the v1 sunset date at least 14 days in advance, then set `QR_V1_ALLOWED=false` in
+     production to reject legacy v1 payloads before removing v1 code in a subsequent release.
+
 ## Security requirements
 
 - Reject noncanonical JSON, duplicate keys, unknown algorithms, malformed Base64URL, and signature

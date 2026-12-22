@@ -1,4 +1,5 @@
 import { Socket } from 'socket.io';
+import type { ContractEventFrame, ContractEventUpdatedFrame } from './eventContracts';
 
 /**
  * Payload broadcast to a delivery room when the escrow indexer confirms a
@@ -232,6 +233,10 @@ export interface ServerToClientEvents {
   /** Push a chain-confirmed delivery status change to a delivery room. */
   delivery_status_updated: (payload: DeliveryStatusUpdatedPayload) => void;
   handoff_event: (payload: HandoffEventPayload) => void;
+  /** Live decoded Soroban contract event with proof and confirmation metadata. */
+  contract_event: (payload: ContractEventFrame) => void;
+  /** Confirmation-count / verdict update for a previously emitted contract event. */
+  contract_event_updated: (payload: ContractEventUpdatedFrame) => void;
   /** A chat message broadcast to a delivery room. */
   message: (payload: ChatMessageBroadcast) => void;
   /** A participant started/stopped typing in a delivery room. */
