@@ -136,8 +136,13 @@ mirrors what is mounted in `src/routes/index.ts`.
   fully initialised escrow).
 - `PATCH /api/v1/deliveries/:id/archive` / `.../restore` - Soft-delete / restore.
 - `GET /api/v1/deliveries/:id/qrcode` - Handoff verification QR code.
+- `POST /api/v1/deliveries/:id/handoff/verify` - Verify a handoff QR token.
 - `GET /api/v1/deliveries/:id/eta` - Estimated arrival time.
 - `PUT /api/v1/deliveries/:id/status` - Advance the delivery status (driver/admin).
+
+The machine-readable QR payload contract, canonical serialization, signature rules, expiry,
+version negotiation, v1 migration path, and examples are defined in
+[`backend/docs/qr-handoff-spec.md`](backend/docs/qr-handoff-spec.md).
 
 ### Escrow
 
@@ -145,11 +150,16 @@ mirrors what is mounted in `src/routes/index.ts`.
   contract id, on-chain transaction hashes) associated with a delivery. `:id` accepts either the
   delivery `_id` or its business `deliveryId`.
 - `GET /api/v1/escrow/contract/:contractId` - Fetch the escrow record by Soroban contract id.
+- `GET /api/v1/escrow/:escrowId/verification` - Canonical, versioned escrow verification DTO (same shape as the endpoints above).
 - `POST /api/v1/escrow/fund` - Record an on-chain `escrow_funded` event (idempotent).
 - `POST /api/v1/escrow/sync` - Manually trigger an `escrow_funded` indexer poll.
 - `POST /api/v1/escrow/release` - Release an escrow (Redlock-protected).
 - `GET /api/v1/admin/escrows/flagged` - List escrows flagged as expired (admin only).
 - `PATCH /api/v1/admin/escrows/:id/resolve` - Resolve a flagged escrow (admin only).
+
+Escrow verification responses use the canonical DTO documented in
+[`docs/escrow-verification-response-migration.md`](docs/escrow-verification-response-migration.md)
+(migration notes for internal consumers of the old ad-hoc shape).
 
 ### Transactions
 
@@ -241,6 +251,7 @@ metadata:
 - [x] Escrow Payment Initiation Endpoints (`POST /api/v1/escrow/fund`, escrow/lock lookups, funding-window enforcement) — **Implemented** in `src/routes/escrow.routes.ts`, `src/controllers/escrow.controller.ts`, `src/services/escrow.service.ts`.
 - [x] Transaction Tracking (append-only delivery milestone log plus on-chain transaction records) — **Implemented** in `src/models/DeliveryEvent.ts`, `src/models/EventLog.ts`, `src/services/transactionService.ts`, exposed through `src/routes/transactionRoutes.ts` and `src/routes/deliveryEventRoutes.ts`.
 - [x] Payment Verification Webhooks (subscriptions, signed dispatch, retries and DLQ) — **Implemented** in `src/services/webhookService.ts`, `src/routes/webhookRoutes.ts`, `src/jobs/webhookRetryJob.ts`, `src/services/dlqService.ts`.
+- [ ] Versioned QR Handoff Contract v2 (scanner, frontend, and integrator specification) — **Documented** in [`backend/docs/qr-handoff-spec.md`](backend/docs/qr-handoff-spec.md); implementation and v1-to-v2 rollout remain follow-up work.
 
 ### Phase 3 — Smart Contract Integration
 

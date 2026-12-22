@@ -31,15 +31,16 @@ include timestamps and the `isFundsLocked` / `isSettled` virtuals.
 | ------------------------------------------------------ | ------------------------------------------------------------------------------ |
 | `POST /escrow/fund`                                    | No JWT middleware is applied by the current route. Requires `Idempotency-Key`. |
 | Other `/escrow` routes                                 | Bearer JWT required.                                                           |
-| `/indexer/escrows` routes                              | No authentication middleware is applied by the current routes.                 |
+| `GET /indexer/escrows/:escrowId`                       | Bearer JWT required; delivery participants and admins only.                    |
+| `/indexer/escrows/sync/*` routes                       | No authentication middleware is applied by the current routes.                 |
 | `/admin/escrows` routes                                | Bearer JWT and the `admin` role required.                                      |
 | `/transactions/escrow-lock` and `/transactions/submit` | No JWT middleware is applied by the current routes.                            |
 | Proof-of-delivery upload                               | Bearer JWT; see the ownership-check behavior below.                            |
 
-The public fund and indexer endpoints can mutate or trigger escrow processing.
-Restrict access at the network/API gateway if these endpoints are intended only
-for trusted indexers or operators. Do not put real credentials in examples or
-source control.
+The public fund and indexer sync endpoints can mutate or trigger escrow
+processing. Restrict access at the network/API gateway if these endpoints are
+intended only for trusted indexers or operators. Do not put real credentials
+in examples or source control.
 
 For authenticated requests, set:
 
@@ -181,16 +182,17 @@ cancels the delivery inline first and then rejects with the same `409`, so the
 "FUNDED-pending limbo" state can never outlive a fund request. Funding while
 the window is still open behaves exactly as before.
 
-### Get Escrow by Delivery
+### Verify Escrow by Delivery
 
 `GET /api/v1/escrow/delivery/:deliveryId`
 
 **Authentication:** Bearer JWT. `deliveryId` must be a MongoDB ObjectId in the
 current service implementation.
 
-**Responses:** `200` escrow found; `400` invalid ObjectId; `401` missing or
+**Responses:** `200` verification DTO returned; `400` invalid ObjectId; `401` missing or
 invalid JWT; `403` account suspended/banned; `404` escrow not found for
-delivery; `500` unexpected failure.
+delivery; `503` Soroban RPC unavailable or attestation configuration missing;
+`500` unexpected failure.
 
 ```bash
 curl -i "$API_ORIGIN/api/v1/escrow/delivery/<DELIVERY_MONGODB_OBJECT_ID>" \
@@ -203,7 +205,7 @@ curl -i "$API_ORIGIN/api/v1/escrow/delivery/<DELIVERY_MONGODB_OBJECT_ID>" \
 
 **Authentication:** Bearer JWT.
 
-**Responses:** `200` escrow found; `401` missing or invalid JWT; `403` account
+**Responses:** `200` verification DTO returned; `401` missing or invalid JWT; `403` account
 suspended/banned; `404` escrow not found for contract; `500` unexpected
 failure.
 
@@ -211,6 +213,83 @@ failure.
 curl -i "$API_ORIGIN/api/v1/escrow/contract/<SOROBAN_CONTRACT_ID>" \
   -H "Authorization: Bearer $TOKEN"
 ```
+
+### Verify Escrow by ID
+
+`GET /api/v1/escrow/:escrowId/verification`
+
+`escrowId` accepts a MongoDB escrow id or Soroban contract id. All four
+verification lookups return the same `EscrowVerificationResponse` v1 DTO in
+the standard API envelope. The requesting user must be a delivery participant
+or an admin. `GET /api/v1/indexer/escrows/:escrowId` is the indexer-facing
+lookup and uses the same DTO and participant authorization.
+
+```json
+{
+  "version": "1.0",
+  "status": "locked",
+  "stale": false,
+  "proof": {
+    "ledger": 123456,
+    "transactionHash": "<STELLAR_TRANSACTION_HASH>",
+    "confirmationCount": 4
+  },
+  "timestamps": {
+    "createdAt": "<ISO_TIMESTAMP>",
+    "updatedAt": "<ISO_TIMESTAMP>",
+    "lockedAt": "<ISO_TIMESTAMP>",
+    "releasedAt": null,
+    "refundedAt": null,
+    "verifiedAt": "<ISO_TIMESTAMP>"
+  },
+  "balances": {
+    "amount": 125.5,
+    "assetCode": "XLM",
+    "assetIssuer": null
+  },
+  "attestation": {
+    "algorithm": "HMAC-SHA256",
+    "signature": "<64_CHARACTER_HEX_SIGNATURE>",
+    "signedAt": "<ISO_TIMESTAMP>"
+  }
+}
+```
+
+`balances` are the amount and asset persisted from the indexed escrow event;
+they are not a live contract balance read. `proof.confirmationCount` is the
+inclusive ledger distance from the proof ledger to the latest RPC ledger.
+`stale` is true when the RPC's latest ledger is behind the stored indexer or
+escrow proof checkpoint. Stale responses never contain an attestation; if the
+RPC cannot be reached, the endpoint returns a structured `503` error instead
+of a fresh-looking result. Fresh attestations use HMAC-SHA256 with
+`ESCROW_VERIFICATION_SIGNING_SECRET` (at least 32 characters).
+
+#### Migration note for internal consumers
+
+Consumers of the previous ad-hoc `data` escrow document must switch to the
+versioned fields above and check `version` before parsing. In particular,
+the response no longer exposes the raw escrow document's `id`, `contractId`,
+`delivery`, `transactions`, or Mongoose virtuals. Read status from `status`,
+the transaction hash and ledger from `proof`, persisted amount/asset from
+`balances`, and lifecycle dates from `timestamps`. A present attestation is
+an HMAC signature over the canonical unsigned DTO fields; it is not a
+Stellar transaction signature. The delivery timeline's `escrow_verified` and
+`escrow_released` entries attach this same object at
+`payload.escrowVerification`.
+
+## Escrow Webhooks
+
+Merchant webhook subscriptions may include `escrow.verified` and
+`escrow.released`. They are dispatched when the indexer confirms the on-chain
+lock/release event and after a fresh verification lookup, and include the
+shared verification DTO when available, together with `deliveryId`, `escrowId`,
+`status`, and the proof.
+The existing `X-SwiftChain-Signature: sha256=<hex>` header signs the exact
+JSON request body with the subscription secret. Attempts use the existing
+delivery tracking and retry/backoff policy. `escrow.verified` corresponds to
+the confirmed lock transition. A stable key scoped to the subscription, event,
+escrow, and transaction prevents duplicate attempts when the lookup and
+indexer-confirm paths overlap.
 
 ### Sync Funded Events
 

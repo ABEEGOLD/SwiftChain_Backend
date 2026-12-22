@@ -225,6 +225,83 @@ export const paths: swaggerJSDoc.Paths = {
       },
     },
   },
+  '/v1/deliveries/proof/share/{shareId}': {
+    get: {
+      tags: ['Deliveries'],
+      summary: 'View a shared proof-of-delivery record',
+      description: 'Validates a signed, expiring share URL and returns the verified proof as HTML.',
+      parameters: [
+        { in: 'path', name: 'shareId', required: true, schema: { type: 'string' } },
+        { in: 'query', name: 'deliveryId', required: true, schema: { type: 'string' } },
+        { in: 'query', name: 'expires', required: true, schema: { type: 'string' } },
+        { in: 'query', name: 'signature', required: true, schema: { type: 'string' } },
+      ],
+      responses: {
+        200: {
+          description: 'Verified proof-of-delivery HTML',
+          content: { 'text/html': { schema: { type: 'string' } } },
+        },
+        404: { $ref: '#/components/responses/NotFound' },
+      },
+    },
+  },
+  '/v1/deliveries/{id}/proof/share': {
+    post: {
+      tags: ['Deliveries'],
+      summary: 'Create a proof-of-delivery share link',
+      security: bearer,
+      parameters: [{ in: 'path', name: 'id', required: true, schema: { type: 'string' } }],
+      responses: {
+        201: {
+          description: 'Proof share link created',
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                properties: {
+                  success: { type: 'boolean' },
+                  data: { type: 'object', additionalProperties: true },
+                },
+              },
+            },
+          },
+        },
+        401: { $ref: '#/components/responses/Unauthorized' },
+        403: { $ref: '#/components/responses/Forbidden' },
+        404: { $ref: '#/components/responses/NotFound' },
+      },
+    },
+  },
+  '/v1/deliveries/{id}/proof/share/{shareId}': {
+    delete: {
+      tags: ['Deliveries'],
+      summary: 'Revoke a proof-of-delivery share link',
+      security: bearer,
+      parameters: [
+        { in: 'path', name: 'id', required: true, schema: { type: 'string' } },
+        { in: 'path', name: 'shareId', required: true, schema: { type: 'string' } },
+      ],
+      responses: {
+        200: {
+          description: 'Proof share link revoked',
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                properties: {
+                  success: { type: 'boolean' },
+                  data: { type: 'object', properties: { revoked: { type: 'boolean' } } },
+                },
+              },
+            },
+          },
+        },
+        401: { $ref: '#/components/responses/Unauthorized' },
+        403: { $ref: '#/components/responses/Forbidden' },
+        404: { $ref: '#/components/responses/NotFound' },
+      },
+    },
+  },
   '/v1/deliveries/fee-estimate': {
     post: {
       tags: ['Deliveries'],
@@ -393,6 +470,50 @@ export const paths: swaggerJSDoc.Paths = {
   },
 
   // ─── Escrow ─────────────────────────────────────────────────────────────────
+  '/v1/handoff/deliveries/{id}/status': {
+    get: {
+      tags: ['Deliveries'],
+      summary: 'Get the handoff verification status for a delivery',
+      security: bearer,
+      parameters: [{ in: 'path', name: 'id', required: true, schema: { type: 'string' } }],
+      responses: {
+        200: {
+          description: 'Handoff lifecycle status retrieved',
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                properties: {
+                  success: { type: 'boolean' },
+                  data: {
+                    type: 'object',
+                    properties: {
+                      deliveryId: { type: 'string' },
+                      state: { type: 'string', enum: ['issued', 'verified', 'expired', 'reused'] },
+                      timestamps: { type: 'object', additionalProperties: true },
+                      actorId: { type: 'string', nullable: true },
+                      onChainProof: { type: 'object', nullable: true, additionalProperties: true },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+        401: { $ref: '#/components/responses/Unauthorized' },
+        403: { $ref: '#/components/responses/Forbidden' },
+        404: { $ref: '#/components/responses/NotFound' },
+        409: {
+          description: 'Handoff token is issued but not yet verified',
+          content: {
+            'application/json': {
+              schema: { type: 'object', properties: { data: { type: 'object' } } },
+            },
+          },
+        },
+      },
+    },
+  },
   '/v1/deliveries/{id}/handoff/verify': {
     post: {
       tags: ['Deliveries'],

@@ -1,9 +1,14 @@
-jest.mock('mongoose', () => ({
-  connection: {
-    readyState: 1,
-    getClient: jest.fn(() => ({ topology: { s: { servers: new Map() } } })),
-  },
-}));
+jest.mock('mongoose', () => {
+  const actual = jest.requireActual('mongoose');
+  return {
+    ...actual,
+    connection: {
+      ...actual.connection,
+      readyState: 1,
+      getClient: jest.fn(() => ({ topology: { s: { servers: new Map() } } })),
+    },
+  };
+});
 
 jest.mock('../../src/config/redis', () => ({
   redisClient: {

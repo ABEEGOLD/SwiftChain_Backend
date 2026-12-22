@@ -208,6 +208,26 @@ describe('EventPoller', () => {
       expect(result).toMatchObject({ fetched: 2, processed: 1 });
     });
 
+    it('records reverted contract calls without dispatching them to handlers', async () => {
+      await setCheckpoint(100);
+      const event = buildEvent({ ledger: 101, txHash: 'tx-reverted' });
+      event.inSuccessfulContractCall = false;
+      const { rpc } = createFakeRpc(105, [event]);
+      const handle = jest.fn().mockResolvedValue(undefined);
+
+      const result = await createPoller(rpc, handle).pollOnce();
+
+      expect(handle).not.toHaveBeenCalled();
+      expect(await EventLog.findOne({ transactionHash: 'tx-reverted' }).lean()).toMatchObject({
+        status: 'failed',
+        errorMessage: 'Contract call reverted on-chain (inSuccessfulContractCall=false)',
+        nextRetryAt: null,
+        eventData: { inSuccessfulContractCall: false },
+      });
+      expect(result).toMatchObject({ processed: 0, failed: 1 });
+      expect(await readCheckpoint()).toBe(105);
+    });
+
     it('pages through getEvents until the node returns no more events', async () => {
       await setCheckpoint(100);
       const events = [101, 102, 103, 104, 105].map((ledger) => buildEvent({ ledger }));

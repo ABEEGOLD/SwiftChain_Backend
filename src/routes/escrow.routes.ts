@@ -16,6 +16,7 @@ import authenticate from '../middleware/authenticate';
  *   GET  /api/v1/escrow/:id/verify            — alias returning the signed status attestation
  *   GET  /api/v1/escrow/delivery/:deliveryId  — escrow record for a delivery
  *   GET  /api/v1/escrow/contract/:contractId  — escrow record for a contract id
+ *   GET  /api/v1/escrow/:escrowId/verification — canonical verification DTO
  *   POST /api/v1/escrow/sync                  — manually trigger an escrow_funded indexer poll
  *   POST /api/v1/escrow/release               — release an escrow with distributed locking
  */
@@ -82,6 +83,99 @@ const router = Router();
  *           application/json:
  *             schema:
  *               $ref: '#/components/schemas/ErrorResponse'
+ */
+/**
+ * @openapi
+ * /v1/escrow/delivery/{deliveryId}:
+ *   get:
+ *     tags: [Escrow]
+ *     summary: Verify escrow by delivery
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: deliveryId
+ *         required: true
+ *         schema:
+ *           type: string
+ *     responses:
+ *       200:
+ *         description: Versioned escrow verification DTO
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 data:
+ *                   $ref: '#/components/schemas/EscrowVerificationResponse'
+ *       503:
+ *         description: Soroban RPC is unavailable or attestation is not configured
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: '#/components/schemas/ApiError'
+ */
+/**
+ * @openapi
+ * /v1/escrow/contract/{contractId}:
+ *   get:
+ *     tags: [Escrow]
+ *     summary: Verify escrow by contract
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: contractId
+ *         required: true
+ *         schema:
+ *           type: string
+ *     responses:
+ *       200:
+ *         description: Versioned escrow verification DTO
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 data:
+ *                   $ref: '#/components/schemas/EscrowVerificationResponse'
+ *       503:
+ *         description: Soroban RPC is unavailable or attestation is not configured
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: '#/components/schemas/ApiError'
+ */
+/**
+ * @openapi
+ * /v1/escrow/{escrowId}/verification:
+ *   get:
+ *     tags: [Escrow]
+ *     summary: Verify escrow by MongoDB or contract id
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: escrowId
+ *         required: true
+ *         schema:
+ *           type: string
+ *     responses:
+ *       200:
+ *         description: Versioned escrow verification DTO
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 data:
+ *                   $ref: '#/components/schemas/EscrowVerificationResponse'
+ *       503:
+ *         description: Soroban RPC is unavailable or attestation is not configured
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: '#/components/schemas/ApiError'
  */
 router.use(authenticate);
 
@@ -191,6 +285,7 @@ router.get(
   escrowController.getAttestation.bind(escrowController),
 );
 
+router.get('/:escrowId/verification', escrowController.getVerification.bind(escrowController));
 router.post('/sync', escrowController.sync.bind(escrowController));
 router.post('/release', escrowController.release.bind(escrowController));
 
