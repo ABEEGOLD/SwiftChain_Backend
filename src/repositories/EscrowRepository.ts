@@ -38,13 +38,15 @@ export class EscrowRepository extends BaseRepository<IEscrow> {
    * Look up an escrow by ObjectId first and fall back to its Soroban contract
    * id. Used by reconciliation, whose callers may identify an escrow either way.
    */
-  async findByIdOrContractId(identifier: string): Promise<IEscrow | null> {
-    if (!identifier) return null;
-    if (this.isValidId(identifier)) {
-      const byId = await this.findById(identifier);
-      if (byId) return byId;
-    }
-    return this.findOne({ contractId: identifier });
+  async findByIdOrContractId(
+    identifier: string,
+    options?: ReadOptions<IEscrow>,
+  ): Promise<IEscrow | null> {
+    const value = identifier.trim();
+    if (!value) return null;
+    if (this.isValidId(value)) return this.findById(value, options);
+    if (value.startsWith('C')) return this.findByContractId(value, options);
+    return null;
   }
 
   /**
@@ -134,6 +136,7 @@ export class EscrowRepository extends BaseRepository<IEscrow> {
 
     return this.updateOne({ _id: id, status: { $in: expectedFrom } }, { $set: set }, options);
   }
+
 }
 
 export const escrowRepository = new EscrowRepository();

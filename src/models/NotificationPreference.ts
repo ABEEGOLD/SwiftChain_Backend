@@ -12,6 +12,8 @@ export enum NotificationEvent {
   DELIVERY_IN_PROGRESS = 'delivery.in_progress',
   DELIVERY_COMPLETED = 'delivery.completed',
   DELIVERY_CANCELLED = 'delivery.cancelled',
+  HANDOFF_VERIFIED = 'handoff.verified',
+  HANDOFF_FAILED = 'handoff.failed',
   MERCHANT_ONBOARDED = 'merchant.onboarded',
 }
 

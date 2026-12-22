@@ -20,6 +20,9 @@ import Escrow, { EscrowStatus, IEscrow } from '../src/models/Escrow';
 import Delivery, { DeliveryStatus, IDelivery } from '../src/models/Delivery';
 import { IUser, UserRole, UserStatus } from '../src/interfaces/IUser';
 import { escrowService } from '../src/services/escrow.service';
+import { escrowVerificationService } from '../src/services/escrowVerificationService';
+import { serializeEscrowVerificationResponse } from '../src/interfaces/escrowVerification';
+import type { EscrowVerificationResponse } from '../src/interfaces/escrowVerification';
 
 let app: any;
 let mongoServer: MongoMemoryServer;
@@ -67,6 +70,42 @@ jest.mock('../src/services/proofOfDeliveryService', () => ({
 const JWT_SECRET = 'test_secret_at_least_32_characters_long_for_tests';
 const SETUP_TIMEOUT = 120_000;
 
+function verificationDto(escrow: IEscrow): EscrowVerificationResponse {
+  const verifiedAt = new Date().toISOString();
+  return serializeEscrowVerificationResponse({
+    version: '1.0',
+    status: escrow.status,
+    stale: false,
+    proof: {
+      ledger: escrow.transactions[0]?.ledger ?? null,
+      transactionHash: escrow.transactions[0]?.hash ?? null,
+      confirmationCount: 1,
+    },
+    timestamps: {
+      createdAt: escrow.createdAt.toISOString(),
+      updatedAt: escrow.updatedAt.toISOString(),
+      lockedAt: escrow.lockedAt?.toISOString() ?? null,
+      releasedAt: escrow.releasedAt?.toISOString() ?? null,
+      refundedAt: escrow.refundedAt?.toISOString() ?? null,
+      verifiedAt,
+    },
+    balances: {
+      amount: escrow.amount,
+      assetCode: escrow.assetCode,
+      assetIssuer: escrow.assetIssuer ?? null,
+    },
+    attestation: {
+      algorithm: 'HMAC-SHA256',
+      signature: 'a'.repeat(64),
+      signedAt: verifiedAt,
+    },
+  });
+}
+
+function expectCanonicalVerificationResponse(response: unknown): void {
+  expect(response).toStrictEqual(serializeEscrowVerificationResponse(response));
+}
+
 beforeAll(async () => {
   mongoServer = await MongoMemoryServer.create();
   await mongoose.connect(mongoServer.getUri());
@@ -82,6 +121,7 @@ beforeAll(async () => {
 }, SETUP_TIMEOUT);
 
 afterEach(async () => {
+  jest.restoreAllMocks();
   // Clear all collections between tests
   const collections = mongoose.connection.collections;
   for (const key in collections) {
@@ -519,14 +559,18 @@ describe('Escrow Lifecycle E2E Tests', () => {
     });
 
     it('returns escrow data for a delivery', async () => {
+      jest
+        .spyOn(escrowVerificationService, 'getByDeliveryId')
+        .mockResolvedValue(verificationDto(testEscrow));
       const res = await request(app)
         .get(`/api/v1/escrow/delivery/${testDelivery._id.toString()}`)
         .set('Authorization', `Bearer ${buyerToken}`);
 
       expect(res.status).toBe(200);
       expect(res.body.data).toBeDefined();
-      expect(res.body.data.contractId).toBe(testEscrow.contractId);
       expect(res.body.data.status).toBe(EscrowStatus.LOCKED);
+      expectCanonicalVerificationResponse(res.body.data);
+      expect(res.body.data.version).toBe('1.0');
     });
 
     it('returns 400 for invalid deliveryId format', async () => {
@@ -567,14 +611,43 @@ describe('Escrow Lifecycle E2E Tests', () => {
     });
 
     it('returns escrow data for a contract ID', async () => {
+      jest
+        .spyOn(escrowVerificationService, 'getByContractId')
+        .mockResolvedValue(verificationDto(testEscrow));
       const res = await request(app)
         .get(`/api/v1/escrow/contract/${testEscrow.contractId}`)
         .set('Authorization', `Bearer ${buyerToken}`);
 
       expect(res.status).toBe(200);
       expect(res.body.data).toBeDefined();
-      // The escrow JSON envelope exposes `id` (the toJSON transform strips _id).
-      expect(res.body.data.id).toBe(testEscrow._id.toString());
+      expect(res.body.data.status).toBe(EscrowStatus.LOCKED);
+      expectCanonicalVerificationResponse(res.body.data);
+    });
+
+    it('returns the canonical DTO from the verification-by-id endpoint', async () => {
+      jest
+        .spyOn(escrowVerificationService, 'getByEscrowId')
+        .mockResolvedValue(verificationDto(testEscrow));
+      const res = await request(app)
+        .get(`/api/v1/escrow/${testEscrow._id.toString()}/verification`)
+        .set('Authorization', `Bearer ${buyerToken}`);
+
+      expect(res.status).toBe(200);
+      expectCanonicalVerificationResponse(res.body.data);
+      expect(res.body.data.version).toBe('1.0');
+    });
+
+    it('returns the canonical DTO from the indexer escrow lookup', async () => {
+      jest
+        .spyOn(escrowVerificationService, 'getByEscrowId')
+        .mockResolvedValue(verificationDto(testEscrow));
+      const res = await request(app)
+        .get(`/api/v1/indexer/escrows/${testEscrow._id.toString()}`)
+        .set('Authorization', `Bearer ${buyerToken}`);
+
+      expect(res.status).toBe(200);
+      expectCanonicalVerificationResponse(res.body.data);
+      expect(res.body.data.version).toBe('1.0');
     });
 
     it('returns 404 when no escrow exists for the contract ID', async () => {

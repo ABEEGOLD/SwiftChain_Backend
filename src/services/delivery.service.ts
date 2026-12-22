@@ -18,6 +18,7 @@ import {
   MILESTONE_BY_STATUS,
 } from '../models/DeliveryEvent';
 import { emitDeliveryStatusUpdated } from '../sockets/connectionHandler';
+import type { EscrowVerificationResponse } from '../interfaces/escrowVerification';
 
 /** Describes the milestone being raised for a delivery that has just committed a status change. */
 export interface MilestoneInput {
@@ -166,6 +167,34 @@ export class DeliveryService {
     });
 
     return record;
+  }
+
+  /** Attach a versioned escrow proof to the delivery timeline once per tx. */
+  async appendEscrowVerification(
+    delivery: IDelivery,
+    event: DeliveryMilestone.ESCROW_VERIFIED | DeliveryMilestone.ESCROW_RELEASED,
+    verification: EscrowVerificationResponse,
+  ): Promise<IDeliveryEvent | null> {
+    const transactionHash = verification.proof.transactionHash;
+    if (!transactionHash) {
+      logger.warn(
+        `[DeliveryService] Escrow timeline attachment skipped for delivery=${String(
+          delivery._id,
+        )} — proof has no transaction hash`,
+      );
+      return null;
+    }
+
+    return deliveryEventRepository.append({
+      delivery: String(delivery._id),
+      event,
+      fromStatus: delivery.status,
+      toStatus: delivery.status,
+      payload: { escrowVerification: verification },
+      actor: { type: 'indexer' },
+      idempotencyKey: `escrow:${String(delivery._id)}:${event}:${transactionHash}`,
+      occurredAt: new Date(verification.timestamps.verifiedAt),
+    });
   }
 
   /**
