@@ -50,7 +50,11 @@ import { eventCorrelationService, extractEntityFromRpcEvent } from './eventCorre
 import type { SorobanGetEventsRequest } from './providers/sorobanRpcClient';
 import { defaultSorobanRpcClient } from './providers/adapters';
 import { contractAbiService } from './contractAbiService';
-import { getEventPayloadSchema, validateSorobanEventPayload } from '../validators/eventSchemas';
+import {
+  EventPayloadValidationError,
+  getEventPayloadSchema,
+  validateSorobanEventPayload,
+} from '../validators/eventSchemas';
 import type { EventFamily } from '../validators/eventSchemas';
 
 // ─── Types ─────────────────────────────────────────────────────────────────────
@@ -714,11 +718,25 @@ export class EventPoller implements EventReplayer {
             nextRetryAt: nextEventLogRetryAt(1),
           },
         });
-        indexerLog('error', '[EventPoller] Handler failed', context, {
-          topic,
-          transactionHash,
-          error: errorMessage,
-        });
+        if (error instanceof EventPayloadValidationError) {
+          logger.error(
+            '[EventPoller] Event payload validation failed — skipping handler dispatch',
+            {
+              eventType,
+              topic,
+              transactionHash,
+              ledger: event.ledger,
+              issues: error.issues,
+              error: errorMessage,
+            },
+          );
+        } else {
+          indexerLog('error', '[EventPoller] Handler failed', context, {
+            topic,
+            transactionHash,
+            error: errorMessage,
+          });
+        }
         outcomes.push('failed');
       }
     }

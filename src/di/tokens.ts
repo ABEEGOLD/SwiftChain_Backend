@@ -18,6 +18,8 @@ export const TOKENS = {
   fleetService: 'fleetService',
   escrowService: 'escrowService',
   escrowTimelineService: 'escrowTimelineService',
+  escrowVerificationService: 'escrowVerificationService',
+  escrowLifecycleService: 'escrowLifecycleService',
   disputeService: 'disputeService',
   adminService: 'adminService',
   dashboardService: 'dashboardService',

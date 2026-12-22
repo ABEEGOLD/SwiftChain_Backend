@@ -168,6 +168,10 @@ interface EnvConfig {
   /** Escrow contract function invoked to refund funds. Default: refund_escrow */
   SOROBAN_ESCROW_REFUND_FUNCTION: string;
   STELLAR_BASE_FEE: number;
+  /** Maximum initial Soroban fee estimate in stroops. Default: 1000000 */
+  SOROBAN_FEE_MAX_STROOPS: number;
+  /** TTL for cached Soroban contract state reads. Default: 5000; 0 disables cache. */
+  SOROBAN_STATE_CACHE_TTL_MS: number;
   STELLAR_TRANSACTION_TIMEOUT_SECONDS: number;
   /** Maximum initial transaction fee estimate (in stroops). Default: 1000000 */
   SOROBAN_FEE_MAX_STROOPS: number;
@@ -181,11 +185,9 @@ interface EnvConfig {
   SOROBAN_FEE_CONTRACT_READ_MULTIPLIER: number;
   /** TTL (ms) for cached Soroban contract state reads. Default: 5000 */
   SOROBAN_FEE_SAFETY_MULTIPLIER: number;
-  SOROBAN_FEE_MAX_STROOPS: number;
   SOROBAN_FEE_ESCROW_LOCK_MULTIPLIER: number;
   SOROBAN_FEE_CONTRACT_CALL_MULTIPLIER: number;
   SOROBAN_FEE_CONTRACT_READ_MULTIPLIER: number;
-  SOROBAN_STATE_CACHE_TTL_MS: number;
   /**
    * Secret seed (`S...`) of the account that signs admin contract deploy/init
    * transactions. Optional; those endpoints return 503 without it.
@@ -195,6 +197,8 @@ interface EnvConfig {
   // ── Escrow indexer ────────────────────────────────────────────
   /** Contract id the escrow indexer watches. Blank disables indexer jobs. */
   ESCROW_CONTRACT_ID: string;
+  /** HMAC key used to sign fresh escrow verification responses. */
+  ESCROW_VERIFICATION_SIGNING_SECRET: string;
   /** Event topic the escrow indexer filters on. Default: escrow_funded */
   ESCROW_FUNDED_EVENT_TOPIC: string;
   /**
@@ -504,6 +508,8 @@ const envSchema = z.object({
   SOROBAN_ESCROW_RELEASE_FUNCTION: z.string().trim().min(1).default('release_escrow'),
   SOROBAN_ESCROW_REFUND_FUNCTION: z.string().trim().min(1).default('refund_escrow'),
   STELLAR_BASE_FEE: numeric(z.coerce.number().int().min(1).default(100)),
+  SOROBAN_FEE_MAX_STROOPS: numeric(z.coerce.number().int().min(1).default(1_000_000)),
+  SOROBAN_STATE_CACHE_TTL_MS: numeric(z.coerce.number().int().min(0).default(5_000)),
   STELLAR_TRANSACTION_TIMEOUT_SECONDS: numeric(z.coerce.number().int().min(1).default(300)),
   SOROBAN_FEE_MAX_STROOPS: z.coerce.number().int().min(1).max(100_000_000).default(1_000_000),
   SOROBAN_FEE_SAFETY_MULTIPLIER: z.coerce.number().finite().min(1).max(10).default(2),
@@ -512,15 +518,14 @@ const envSchema = z.object({
   SOROBAN_FEE_CONTRACT_READ_MULTIPLIER: z.coerce.number().finite().min(1).max(20).default(1),
   SOROBAN_STATE_CACHE_TTL_MS: z.coerce.number().int().min(0).max(300_000).default(5_000),
   SOROBAN_FEE_SAFETY_MULTIPLIER: numeric(z.coerce.number().min(1).default(2)),
-  SOROBAN_FEE_MAX_STROOPS: numeric(z.coerce.number().int().min(1).default(1_000_000)),
   SOROBAN_FEE_ESCROW_LOCK_MULTIPLIER: numeric(z.coerce.number().min(1).default(3)),
   SOROBAN_FEE_CONTRACT_CALL_MULTIPLIER: numeric(z.coerce.number().min(1).default(2)),
   SOROBAN_FEE_CONTRACT_READ_MULTIPLIER: numeric(z.coerce.number().min(1).default(1)),
-  SOROBAN_STATE_CACHE_TTL_MS: numeric(z.coerce.number().int().min(0).default(5_000)),
   ADMIN_CONTRACT_DEPLOYER_SECRET: z.preprocess(blankToUndefined, z.string().trim().optional()),
 
   // ── Escrow indexer ─────────────────────────────────────────────────────────
   ESCROW_CONTRACT_ID: z.string().trim().default(''),
+  ESCROW_VERIFICATION_SIGNING_SECRET: z.string().trim().default(''),
   ESCROW_FUNDED_EVENT_TOPIC: z.string().trim().min(1).default('escrow_funded'),
   INDEXER_POLL_INTERVAL_MS: numeric(z.coerce.number().int().min(1000).max(300000).default(10000)),
   INDEXER_POLL_JITTER_RATIO: numeric(z.coerce.number().min(0).max(0.5).default(0.2)),

@@ -229,6 +229,8 @@ export class EscrowService {
           status: escrow.status,
           lockedAt: escrow.lockedAt,
           expiresAt: escrow.expiresAt,
+          lockTransactionHash: input.transactionHash,
+          ...(input.ledger !== undefined ? { lastSyncedLedger: input.ledger } : {}),
         },
         $push: { transactions: transaction },
       });
@@ -245,6 +247,8 @@ export class EscrowService {
         payerAddress: input.fundedBy,
         status: EscrowStatus.LOCKED,
         lockedAt,
+        lockTransactionHash: input.transactionHash,
+        lastSyncedLedger: input.ledger,
         expiresAt: this.computeExpiresAt(lockedAt),
         transactions: [transaction],
       });

@@ -5,13 +5,14 @@
  * Mounted at /api/v1/indexer
  *
  * Endpoints:
- *   GET  /escrows/:escrowId         — retrieve escrow status from database
+ *   GET  /escrows/:escrowId         — return canonical escrow verification DTO
  *   POST /escrows/sync/released     — manually sync escrow_released events
  *   POST /escrows/sync/refunded     — manually sync escrow_refunded events
  */
 
 import { Router } from 'express';
 import { escrowIndexerController } from '../controllers/escrowIndexerController';
+import authenticate from '../middleware/authenticate';
 
 const router = Router();
 
@@ -20,8 +21,10 @@ const router = Router();
  * /v1/indexer/escrows/{escrowId}:
  *   get:
  *     tags: [Indexer]
- *     summary: Get escrow status
- *     description: Retrieve the current status of an escrow from the database
+ *     summary: Verify escrow status
+ *     description: Return the canonical escrow verification DTO
+ *     security:
+ *       - bearerAuth: []
  *     parameters:
  *       - in: path
  *         name: escrowId
@@ -40,16 +43,21 @@ const router = Router();
  *                 success:
  *                   type: boolean
  *                 data:
- *                   type: object
- *                   description: Escrow document
+ *                   $ref: '#/components/schemas/EscrowVerificationResponse'
  *                 message:
  *                   type: string
  *       404:
  *         description: Escrow not found
  *       400:
  *         description: Invalid escrowId
+ *       503:
+ *         description: Soroban RPC is unavailable or attestation is not configured
+ *       401:
+ *         $ref: '#/components/responses/Unauthorized'
+ *       403:
+ *         $ref: '#/components/responses/Forbidden'
  */
-router.get('/escrows/:escrowId', (req, res, next) =>
+router.get('/escrows/:escrowId', authenticate, (req, res, next) =>
   escrowIndexerController.getEscrowStatus(req, res, next),
 );
 
