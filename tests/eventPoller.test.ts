@@ -498,7 +498,7 @@ describe('EventPoller', () => {
           ledgerSeq: 101,
           eventType: 'escrow',
           contractId: CONTRACT_ID,
-          entityId: 'delivery-101',
+          entityId: '42',
           transactionHash: 'tx-1',
           error: 'settlement rejected',
         }),
@@ -518,7 +518,7 @@ describe('EventPoller', () => {
         ledgerSeq: 101,
         eventType: 'escrow',
         contractId: CONTRACT_ID,
-        entityId: 'delivery-101',
+        entityId: '7',
       };
       expect(logLines('debug', '[EventPoller] Dispatching event to handler')).toEqual([
         expect.objectContaining(context),

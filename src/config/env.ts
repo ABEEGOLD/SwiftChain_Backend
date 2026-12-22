@@ -173,17 +173,6 @@ interface EnvConfig {
   /** TTL for cached Soroban contract state reads. Default: 5000; 0 disables cache. */
   SOROBAN_STATE_CACHE_TTL_MS: number;
   STELLAR_TRANSACTION_TIMEOUT_SECONDS: number;
-  /** Maximum initial transaction fee estimate (in stroops). Default: 1000000 */
-  SOROBAN_FEE_MAX_STROOPS: number;
-  /** Safety buffer applied to the operation-specific fee estimate. Default: 2 */
-  SOROBAN_FEE_SAFETY_MULTIPLIER: number;
-  /** Fee multiplier for escrow lock operations. Default: 3 */
-  SOROBAN_FEE_ESCROW_LOCK_MULTIPLIER: number;
-  /** Fee multiplier for contract calls. Default: 2 */
-  SOROBAN_FEE_CONTRACT_CALL_MULTIPLIER: number;
-  /** Fee multiplier for contract reads. Default: 1 */
-  SOROBAN_FEE_CONTRACT_READ_MULTIPLIER: number;
-  /** TTL (ms) for cached Soroban contract state reads. Default: 5000 */
   SOROBAN_FEE_SAFETY_MULTIPLIER: number;
   SOROBAN_FEE_ESCROW_LOCK_MULTIPLIER: number;
   SOROBAN_FEE_CONTRACT_CALL_MULTIPLIER: number;
@@ -511,12 +500,6 @@ const envSchema = z.object({
   SOROBAN_FEE_MAX_STROOPS: numeric(z.coerce.number().int().min(1).default(1_000_000)),
   SOROBAN_STATE_CACHE_TTL_MS: numeric(z.coerce.number().int().min(0).default(5_000)),
   STELLAR_TRANSACTION_TIMEOUT_SECONDS: numeric(z.coerce.number().int().min(1).default(300)),
-  SOROBAN_FEE_MAX_STROOPS: z.coerce.number().int().min(1).max(100_000_000).default(1_000_000),
-  SOROBAN_FEE_SAFETY_MULTIPLIER: z.coerce.number().finite().min(1).max(10).default(2),
-  SOROBAN_FEE_ESCROW_LOCK_MULTIPLIER: z.coerce.number().finite().min(1).max(20).default(3),
-  SOROBAN_FEE_CONTRACT_CALL_MULTIPLIER: z.coerce.number().finite().min(1).max(20).default(2),
-  SOROBAN_FEE_CONTRACT_READ_MULTIPLIER: z.coerce.number().finite().min(1).max(20).default(1),
-  SOROBAN_STATE_CACHE_TTL_MS: z.coerce.number().int().min(0).max(300_000).default(5_000),
   SOROBAN_FEE_SAFETY_MULTIPLIER: numeric(z.coerce.number().min(1).default(2)),
   SOROBAN_FEE_ESCROW_LOCK_MULTIPLIER: numeric(z.coerce.number().min(1).default(3)),
   SOROBAN_FEE_CONTRACT_CALL_MULTIPLIER: numeric(z.coerce.number().min(1).default(2)),

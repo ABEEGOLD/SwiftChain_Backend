@@ -173,7 +173,11 @@ describe('Indexer RPC Chaos Tests (#326)', () => {
     // start() invokes runCycle() internally — timeout must be caught cleanly (no unhandledRejection)
     poller.start();
     const deadline = Date.now() + 10_000;
-    while (processed.length < 2 && Date.now() < deadline) {
+    let lastProcessedLedger: number | undefined;
+    while (Date.now() < deadline) {
+      lastProcessedLedger = (await IndexerStatus.findOne({ network: NETWORK }).lean())
+        ?.lastProcessedLedger;
+      if (processed.length >= 2 && lastProcessedLedger === 105) break;
       await new Promise((resolve) => setTimeout(resolve, 25));
     }
     poller.stop();

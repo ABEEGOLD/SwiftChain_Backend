@@ -24,7 +24,7 @@ export function getQrTokenSecret(): string {
 export function generateQrToken(
   deliveryId: string,
   now = Date.now(),
-  nonce: string = crypto.randomUUID(),
+  nonce = crypto.randomUUID(),
 ): string {
   const expiresAt = now + getQrTokenTtlSeconds() * 1000;
   const payload = `${deliveryId}:${expiresAt}:${nonce}`;

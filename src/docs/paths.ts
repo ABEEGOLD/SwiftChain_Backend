@@ -2424,6 +2424,79 @@ export const paths: swaggerJSDoc.Paths = {
     },
   },
 
+  // ─── Proof-of-delivery share links ──────────────────────────────────────────
+  '/v1/deliveries/proof/share/{shareId}': {
+    get: {
+      tags: ['Deliveries'],
+      summary: 'View a shared proof of delivery',
+      description: 'Publicly view a proof of delivery through a share link.',
+      parameters: [
+        {
+          in: 'path',
+          name: 'shareId',
+          required: true,
+          schema: { type: 'string' },
+          description: 'Proof share id',
+        },
+      ],
+      responses: {
+        200: { description: 'Shared proof of delivery' },
+        404: { $ref: '#/components/responses/NotFound' },
+      },
+    },
+  },
+  '/v1/deliveries/{id}/proof/share': {
+    post: {
+      tags: ['Deliveries'],
+      summary: 'Create a proof-of-delivery share link',
+      description: 'Creates a share link for the delivery proof of delivery.',
+      security: bearer,
+      parameters: [
+        {
+          in: 'path',
+          name: 'id',
+          required: true,
+          schema: { type: 'string' },
+          description: 'Delivery ObjectId',
+        },
+      ],
+      responses: {
+        201: { description: 'Proof share link created' },
+        401: { $ref: '#/components/responses/Unauthorized' },
+        404: { $ref: '#/components/responses/NotFound' },
+      },
+    },
+  },
+  '/v1/deliveries/{id}/proof/share/{shareId}': {
+    delete: {
+      tags: ['Deliveries'],
+      summary: 'Revoke a proof-of-delivery share link',
+      description: 'Revokes an existing proof-of-delivery share link.',
+      security: bearer,
+      parameters: [
+        {
+          in: 'path',
+          name: 'id',
+          required: true,
+          schema: { type: 'string' },
+          description: 'Delivery ObjectId',
+        },
+        {
+          in: 'path',
+          name: 'shareId',
+          required: true,
+          schema: { type: 'string' },
+          description: 'Proof share id',
+        },
+      ],
+      responses: {
+        200: { description: 'Proof share link revoked' },
+        401: { $ref: '#/components/responses/Unauthorized' },
+        404: { $ref: '#/components/responses/NotFound' },
+      },
+    },
+  },
+
   // ─── Admin verification audit ───────────────────────────────────────────────
   '/v1/admin/verification-audit': {
     get: {
