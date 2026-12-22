@@ -49,6 +49,41 @@ export class EscrowRepository extends BaseRepository<IEscrow> {
     return this.find({ status }, options);
   }
 
+  async findBySchemaVersion(
+    schemaVersion: string,
+    options?: ReadOptions<IEscrow>,
+  ): Promise<IEscrow[]> {
+    return this.find({ schemaVersion }, options);
+  }
+
+  async findNeedingReverification(options?: ReadOptions<IEscrow>): Promise<IEscrow[]> {
+    return this.find({ needsReverify: true }, options);
+  }
+
+  async stampVerificationVersion(
+    id: string,
+    schemaVersion: string,
+    abiVersion: string,
+    verifiedAt: Date,
+  ): Promise<IEscrow | null> {
+    return this.updateById(id, {
+      $set: {
+        schemaVersion,
+        abiVersion,
+        lastVerifiedAt: verifiedAt,
+        needsReverify: false,
+      },
+    });
+  }
+
+  async flagAbiVersionMismatch(activeAbiVersion: string): Promise<number> {
+    const result = await this.model.updateMany(
+      { abiVersion: { $exists: true, $ne: activeAbiVersion } },
+      { $set: { needsReverify: true } },
+    );
+    return result.modifiedCount;
+  }
+
   /**
    * Whether a transaction hash has already been recorded on any escrow.
    *

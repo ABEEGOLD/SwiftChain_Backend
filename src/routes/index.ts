@@ -34,10 +34,12 @@ import chatRoutes from './chatRoutes';
 import escrowAdminRoutes from './escrowAdminRoutes';
 import onboardingRoutes from './onboardingRoutes';
 import handoffRoutes from './handoffRoutes';
+import publicEscrowProofRoutes from './publicEscrowProofRoutes';
 
 const router = Router();
 
 router.use('/v1/auth', authRoutes);
+router.use('/v1/public/escrow-proofs', publicEscrowProofRoutes);
 // Registered before the CRUD routes so the literal /bulk path is matched
 // before any /:id parameter route can capture "bulk" as an identifier.
 router.use('/v1/deliveries', bulkDeliveryRoutes);
