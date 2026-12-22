@@ -17,6 +17,8 @@ export const TOKENS = {
   driverRatingService: 'driverRatingService',
   fleetService: 'fleetService',
   escrowService: 'escrowService',
+  escrowVerificationService: 'escrowVerificationService',
+  escrowLifecycleService: 'escrowLifecycleService',
   disputeService: 'disputeService',
   adminService: 'adminService',
   dashboardService: 'dashboardService',

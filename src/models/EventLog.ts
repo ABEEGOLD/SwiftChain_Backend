@@ -11,6 +11,7 @@ export interface IEventLog extends Document {
   eventHash?: string | null;
   eventData?: Record<string, unknown>;
   processedAt: Date | null;
+  indexedAt?: Date;
   status: 'pending' | 'processed' | 'failed';
   errorMessage?: string | null;
   retries: number;

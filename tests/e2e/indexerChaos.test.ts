@@ -9,7 +9,7 @@
 
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
-import { rpc as StellarRpc, xdr } from '@stellar/stellar-sdk';
+import { nativeToScVal, rpc as StellarRpc, xdr } from '@stellar/stellar-sdk';
 import EventLog from '../../src/models/EventLog';
 import { IndexerStatus } from '../../src/models/IndexerStatus';
 import CircuitBreaker from 'opossum';
@@ -130,7 +130,12 @@ const makeEvent = (ledger: number, txHash: string): StellarRpc.Api.EventResponse
     contractId: CONTRACT_ID,
     txHash,
     topic: [xdr.ScVal.scvSymbol(TOPIC)],
-    value: xdr.ScVal.scvVoid(),
+    value: nativeToScVal({
+      delivery_id: `delivery-${ledger}`,
+      amount: 100n,
+      asset: 'XLM',
+      funded_by: 'GFUNDER123456',
+    }),
     inSuccessfulContractCall: true,
     pagingToken: `ev-${ledger}`,
   }) as unknown as StellarRpc.Api.EventResponse;

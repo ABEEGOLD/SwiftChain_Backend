@@ -41,6 +41,7 @@ import {
 } from '../../src/indexer/escrowHandlers';
 import { contractStateService } from '../../src/services/contractStateService';
 import { defaultSorobanRpcClient } from '../../src/services/providers/adapters';
+import env from '../../src/config/env';
 import { runReconciliationSweep } from '../../src/jobs/reconciliationJob';
 import { toStroops } from '../../src/utils/stroops';
 import type {
@@ -381,6 +382,9 @@ describe('E2E Contract Revert & Rollback Integrity (#345)', () => {
 
   beforeAll(async () => {
     process.env.JWT_SECRET = 'test_secret_at_least_32_characters_long_for_tests';
+    process.env.ESCROW_VERIFICATION_SIGNING_SECRET =
+      'test_escrow_verification_signing_secret_at_least_32_chars';
+    env.ESCROW_VERIFICATION_SIGNING_SECRET = process.env.ESCROW_VERIFICATION_SIGNING_SECRET;
     process.env.NODE_ENV = 'test';
     process.env.RATE_LIMIT_MAX_REQUESTS = '10000';
     process.env.SOROBAN_STATE_CACHE_TTL_MS = '0';
@@ -637,17 +641,21 @@ describe('E2E Contract Revert & Rollback Integrity (#345)', () => {
       revertedTransactionHash: revertAttempt.txHash,
     });
 
-    // 8. Verify DB state & versioned API responses (no phantom release)
+    // 8. Verify persisted rollback state and versioned API proof (no phantom release)
+    const persistedEscrow = await Escrow.findById(lockedEscrow!._id).lean();
+    expect(persistedEscrow?.status).toBe(EscrowStatus.LOCKED);
+    expect(persistedEscrow?.lockStatus).toBe(EscrowLockStatus.LOCKED);
+    expect(persistedEscrow?.releaseTransactionHash).toBeUndefined();
+    expect(persistedEscrow?.transactions.map((transaction) => transaction.type)).toEqual(['fund']);
+
     const escrowApiRes = await request(app)
       .get(`/api/v1/escrow/delivery/${String(delivery._id)}`)
       .set('Authorization', `Bearer ${userToken}`);
     expect(escrowApiRes.status).toBe(200);
     expect(escrowApiRes.body.data.status).toBe(EscrowStatus.LOCKED);
-    expect(escrowApiRes.body.data.lockStatus).toBe(EscrowLockStatus.LOCKED);
-    expect(escrowApiRes.body.data.releaseTransactionHash).toBeUndefined();
-    expect(escrowApiRes.body.data.transactions.map((t: { type: string }) => t.type)).toEqual([
-      'fund',
-    ]);
+    expect(escrowApiRes.body.data.proof.transactionHash).toBe(fundAttempt.txHash);
+    expect(escrowApiRes.body.data.attestation).toMatchObject({ algorithm: 'HMAC-SHA256' });
+    expect(escrowApiRes.body.data.attestation.signature).toMatch(/^[a-f0-9]{64}$/);
 
     const deliveryApiRes = await request(app)
       .get(`/api/v1/deliveries/${String(delivery._id)}`)

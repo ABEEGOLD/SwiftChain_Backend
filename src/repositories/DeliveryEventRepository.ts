@@ -17,6 +17,7 @@ export interface AppendDeliveryEventInput {
   payload?: Record<string, unknown>;
   actor: IMilestoneActor;
   occurredAt?: Date;
+  idempotencyKey?: string;
 }
 
 /** Attempts before giving up when concurrent writers keep colliding on `seq`. */
@@ -61,6 +62,11 @@ export class DeliveryEventRepository extends BaseRepository<IDeliveryEvent> {
    * @throws The last duplicate-key error if every attempt collided.
    */
   async append(input: AppendDeliveryEventInput, options?: WriteOptions): Promise<IDeliveryEvent> {
+    if (input.idempotencyKey) {
+      const existing = await this.findOne({ idempotencyKey: input.idempotencyKey });
+      if (existing) return existing;
+    }
+
     let lastError: unknown;
 
     for (let attempt = 1; attempt <= MAX_SEQ_ATTEMPTS; attempt += 1) {
@@ -76,11 +82,16 @@ export class DeliveryEventRepository extends BaseRepository<IDeliveryEvent> {
             actor: input.actor,
             occurredAt: input.occurredAt ?? new Date(),
             seq,
+            idempotencyKey: input.idempotencyKey,
           },
           options,
         );
       } catch (error) {
         if (!isDuplicateKeyError(error)) throw error;
+        if (input.idempotencyKey) {
+          const existing = await this.findOne({ idempotencyKey: input.idempotencyKey });
+          if (existing) return existing;
+        }
         lastError = error;
       }
     }

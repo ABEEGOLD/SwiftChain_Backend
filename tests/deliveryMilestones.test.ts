@@ -29,6 +29,7 @@ import { deliveryRepository } from '../src/repositories/DeliveryRepository';
 import { notificationService } from '../src/services/notificationService';
 import { webhookService } from '../src/services/webhookService';
 import { emitDeliveryStatusUpdated } from '../src/sockets/connectionHandler';
+import { serializeEscrowVerificationResponse } from '../src/interfaces/escrowVerification';
 
 const notify = notificationService.notifyDeliveryTransition as unknown as jest.Mock;
 const webhook = webhookService.dispatchDeliveryEvent as unknown as jest.Mock;
@@ -124,6 +125,40 @@ describe('delivery milestone events', () => {
   });
 
   describe('fan-out', () => {
+    it('attaches the canonical verification DTO to the escrow timeline event', async () => {
+      const delivery = makeDelivery(DeliveryStatus.FUNDED);
+      const timestamp = new Date().toISOString();
+      const verification = serializeEscrowVerificationResponse({
+        version: '1.0',
+        status: 'locked',
+        stale: false,
+        proof: { ledger: 42, transactionHash: 'a'.repeat(64), confirmationCount: 2 },
+        timestamps: {
+          createdAt: timestamp,
+          updatedAt: timestamp,
+          lockedAt: timestamp,
+          releasedAt: null,
+          refundedAt: null,
+          verifiedAt: timestamp,
+        },
+        balances: { amount: 10, assetCode: 'XLM', assetIssuer: null },
+        attestation: {
+          algorithm: 'HMAC-SHA256',
+          signature: 'b'.repeat(64),
+          signedAt: timestamp,
+        },
+      });
+
+      const event = await deliveryService.appendEscrowVerification(
+        delivery,
+        DeliveryMilestone.ESCROW_VERIFIED,
+        verification,
+      );
+
+      expect(event?.payload.escrowVerification).toEqual(verification);
+      expect(event?.event).toBe(DeliveryMilestone.ESCROW_VERIFIED);
+    });
+
     it('runs notification -> webhook -> socket, after the record is persisted', async () => {
       const delivery = makeDelivery(DeliveryStatus.FUNDED);
       const order: string[] = [];
