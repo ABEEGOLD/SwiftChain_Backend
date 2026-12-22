@@ -34,6 +34,16 @@ export class EscrowRepository extends BaseRepository<IEscrow> {
     return this.findOne({ contractId }, options);
   }
 
+  /** Look up by MongoDB id or Soroban contract id. */
+  async findByIdOrContractId(
+    identifier: string,
+    options?: ReadOptions<IEscrow>,
+  ): Promise<IEscrow | null> {
+    if (this.isValidId(identifier)) return this.findById(identifier, options);
+    return this.findByContractId(identifier, options);
+  }
+
+
   /** All escrows currently in a given lifecycle state. */
   async findByStatus(status: EscrowStatus, options?: ReadOptions<IEscrow>): Promise<IEscrow[]> {
     return this.find({ status }, options);
@@ -85,6 +95,7 @@ export class EscrowRepository extends BaseRepository<IEscrow> {
 
     return this.updateOne({ _id: id, status: { $in: expectedFrom } }, { $set: set }, options);
   }
+
 }
 
 export const escrowRepository = new EscrowRepository();

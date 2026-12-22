@@ -23,6 +23,8 @@ export interface StoredObject {
 export interface StorageDriver {
   /** Persist `buffer` under a unique key derived from `originalName` and return its URL. */
   upload(buffer: Buffer, originalName: string, mimeType: string): Promise<StoredObject>;
+  /** Return a URL that can read an existing object for the requested duration. */
+  getReadUrl(key: string, expiresInSeconds: number): Promise<string>;
   /** Remove the object stored under `key`. Missing objects are not an error. */
   delete(key: string): Promise<void>;
 }
@@ -70,6 +72,11 @@ export class LocalStorageDriver implements StorageDriver {
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     }
+  }
+
+  public async getReadUrl(key: string, _expiresInSeconds: number): Promise<string> {
+    const encodedKey = key.split('/').map(encodeURIComponent).join('/');
+    return `${env.APP_BASE_URL.replace(/\/$/, '')}/uploads/${encodedKey}`;
   }
 
   /**
@@ -140,6 +147,14 @@ export class S3StorageDriver implements StorageDriver {
   public async delete(key: string): Promise<void> {
     await this.client.send(new DeleteObjectCommand({ Bucket: env.AWS_S3_BUCKET, Key: key }));
     logger.debug(`[Storage] S3 object deleted — bucket=${env.AWS_S3_BUCKET} key=${key}`);
+  }
+
+  public async getReadUrl(key: string, expiresInSeconds: number): Promise<string> {
+    return getSignedUrl(
+      this.client,
+      new GetObjectCommand({ Bucket: env.AWS_S3_BUCKET, Key: key }),
+      { expiresIn: expiresInSeconds },
+    );
   }
 }
 

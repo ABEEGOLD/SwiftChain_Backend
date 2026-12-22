@@ -1,4 +1,5 @@
 import { Socket } from 'socket.io';
+import type { ContractEventFrame, ContractEventUpdatedFrame } from './eventContracts';
 
 /**
  * Payload broadcast to a delivery room when the escrow indexer confirms a
@@ -17,6 +18,17 @@ export interface DeliveryStatusUpdatedPayload {
   seq?: number;
   /** ISO timestamp the milestone occurred. */
   occurredAt?: string;
+}
+
+export interface HandoffEventPayload {
+  deliveryId: string;
+  event: 'handoff.verified' | 'handoff.failed';
+  outcome: 'verified' | 'failed';
+  reason?: string;
+  proofReference?: string;
+  verificationReference?: string;
+  handoffTokenHash?: string;
+  occurredAt: string;
 }
 
 /**
@@ -220,6 +232,11 @@ export interface ServerToClientEvents {
   auth_refresh_ack: (payload: AuthRefreshAckPayload) => void;
   /** Push a chain-confirmed delivery status change to a delivery room. */
   delivery_status_updated: (payload: DeliveryStatusUpdatedPayload) => void;
+  handoff_event: (payload: HandoffEventPayload) => void;
+  /** Live decoded Soroban contract event with proof and confirmation metadata. */
+  contract_event: (payload: ContractEventFrame) => void;
+  /** Confirmation-count / verdict update for a previously emitted contract event. */
+  contract_event_updated: (payload: ContractEventUpdatedFrame) => void;
   /** A chat message broadcast to a delivery room. */
   message: (payload: ChatMessageBroadcast) => void;
   /** A participant started/stopped typing in a delivery room. */

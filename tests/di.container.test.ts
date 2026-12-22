@@ -146,6 +146,8 @@ describe('DI Container', () => {
         TOKENS.driverRatingService,
         TOKENS.fleetService,
         TOKENS.escrowService,
+        TOKENS.escrowVerificationService,
+        TOKENS.escrowLifecycleService,
         TOKENS.disputeService,
         TOKENS.adminService,
         TOKENS.eventLogService,
