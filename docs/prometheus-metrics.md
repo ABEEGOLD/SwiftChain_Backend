@@ -38,6 +38,9 @@ The response uses text/plain; version=0.0.4; charset=utf-8 and can be scraped by
 | swiftchain_indexer_lag_available | Gauge | Whether a lag snapshot could be read |
 | swiftchain_indexer_lag_ledgers | Gauge | Gap between persisted processed ledger and the live network ledger |
 | swiftchain_socket_* | Gauge / counter | Current connection and latency snapshots are gauges; cumulative connection, disconnection, and message totals are counters |
+| handoff_verifications_total | Counter | Total handoff proof verification attempts, labelled by `outcome` (`success`, `forged`, `expired`, `reused`, `malformed`, `network-failure`) |
+| handoff_token_lifetime_seconds | Histogram | Handoff QR token lifetime in seconds at verification time |
+| qr_v1_legacy_used_total | Counter | Total legacy v1 HMAC QR tokens accepted during v2 migration |
 
 HTTP route labels use Express route templates rather than raw request URLs, preventing user IDs, arbitrary paths, and query values from creating high-cardinality labels. The indexer metric reads the current checkpoint and live ledger without persisting alerts or sending webhooks during a scrape.
 
