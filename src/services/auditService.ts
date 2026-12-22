@@ -8,6 +8,7 @@ export type HandoffAuditOutcome =
   | 'forged'
   | 'expired'
   | 'reused'
+  | 'revoked'
   | 'malformed'
   | 'network-failure';
 

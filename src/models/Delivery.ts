@@ -47,6 +47,8 @@ export interface IDelivery extends Document {
   handoffTokenExpiresAt?: Date;
   handoffTokenRegeneratedAt?: Date;
   handoffTokenUsedAt?: Date;
+  /** Backend-orchestrated on-chain completion state (issue #373). */
+  onChainCompletion?: IOnChainCompletion;
   isDeleted?: boolean;
   deletedAt?: Date | null;
   deletedBy?: string;
@@ -54,6 +56,25 @@ export interface IDelivery extends Document {
   updatedAt: Date;
   softDelete(userId?: string): Promise<this>;
   restore(): Promise<this>;
+}
+
+/**
+ * State of the backend-orchestrated on-chain completion submission (#373).
+ *
+ * `pending` is an atomic claim: exactly one submitter may hold it, which is
+ * what makes a replayed handoff verification unable to double-submit.
+ * `dlq` means submission failed unrecoverably (or ambiguously) and was
+ * escalated; the delivery stays `in_progress` until a retry succeeds.
+ */
+export interface IOnChainCompletion {
+  status: 'pending' | 'completed' | 'dlq';
+  transactionHash?: string;
+  ledger?: number;
+  attempts?: number;
+  claimedAt?: Date;
+  completedAt?: Date;
+  lastError?: string;
+  dlqEntryId?: string;
 }
 
 export enum DeliveryStatus {
@@ -106,6 +127,18 @@ export interface IProofOfDelivery {
     signature: string;
     signedAt: Date;
   };
+  /** On-chain attestation of `contentHash` (issue #374). */
+  attestation?: IProofAttestationStatus;
+}
+
+export interface IProofAttestationStatus {
+  status: 'pending' | 'submitted' | 'failed';
+  transactionHash?: string;
+  ledger?: number;
+  attempts: number;
+  lastError?: string;
+  submittedAt?: Date;
+  updatedAt: Date;
 }
 
 const DeliverySchema = new Schema<IDelivery>(
@@ -153,6 +186,22 @@ const DeliverySchema = new Schema<IDelivery>(
     handoffTokenExpiresAt: { type: Date, select: false },
     handoffTokenRegeneratedAt: { type: Date, select: false },
     handoffTokenUsedAt: { type: Date, select: false },
+    onChainCompletion: {
+      type: new Schema<IOnChainCompletion>(
+        {
+          status: { type: String, enum: ['pending', 'completed', 'dlq'], required: true },
+          transactionHash: { type: String, trim: true },
+          ledger: { type: Number },
+          attempts: { type: Number },
+          claimedAt: { type: Date },
+          completedAt: { type: Date },
+          lastError: { type: String },
+          dlqEntryId: { type: String },
+        },
+        { _id: false },
+      ),
+      default: undefined,
+    },
     isDeleted: { type: Boolean, default: false },
     deletedAt: { type: Date, default: null },
     deletedBy: { type: String },

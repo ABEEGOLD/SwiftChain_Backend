@@ -618,6 +618,7 @@ export const deliveryService = new DeliveryService();
 
 import QRCode from 'qrcode';
 import { generateQrToken, hashQrToken } from '../utils/qrToken';
+import handoffTokenService from './handoffTokenService';
 
 export interface HandoffQrCodeResult {
   /** Base64 PNG data URL of the QR code. */
@@ -668,6 +669,14 @@ class DeliveryServiceQrExtensions {
     if (!updated) {
       throw new AppError('Delivery handoff state changed during regeneration', httpStatus.CONFLICT);
     }
+
+    // Record the token in the lifecycle model (hash only). Issuing revokes
+    // any still-issued predecessor, so only this token can verify.
+    await handoffTokenService.issueToken({
+      deliveryId,
+      tokenHash: hashQrToken(token),
+      expiresAt,
+    });
 
     const qrData = JSON.stringify({
       deliveryId,

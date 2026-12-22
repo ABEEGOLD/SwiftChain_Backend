@@ -18,6 +18,8 @@ import env from '../config/env';
 import AppError from '../utils/AppError';
 import logger from '../config/logger';
 import crypto from 'crypto';
+import { withRetry } from '../utils/rpcRetry';
+import { dlqService } from './dlqService';
 import ProofShare from '../models/ProofShare';
 import { UserRole } from '../interfaces/IUser';
 
@@ -37,6 +39,56 @@ export interface UploadProofOfDeliveryInput {
   sizeBytes: number;
   latitude?: number;
   longitude?: number;
+}
+
+// ─── Attestation (#374; shapes match sibling PR #532) ─────────────────────────
+
+export interface ProofAttestation {
+  type: 'proof_of_delivery_attestation';
+  schema: 'swiftchain.pod.v1';
+  deliveryId: string;
+  driverId: string;
+  photoHash: string;
+  photoRef: string;
+  canonicalPayload: string;
+  signature: string;
+}
+
+export interface ProofAttestationSubmission {
+  transactionHash: string;
+  ledger?: number;
+}
+
+export interface ProofAttestationRpcClient {
+  submitAttestation(attestation: ProofAttestation): Promise<ProofAttestationSubmission>;
+}
+
+export interface SubmitProofAttestationOptions {
+  maxAttempts?: number;
+  baseDelayMs?: number;
+  maxDelayMs?: number;
+}
+
+// Local transient check (avoid importing stellarService: its adapters
+// module throws on import at base; sibling PR #532 moved this to rpcRetry).
+function isTransientAttestationError(error: unknown): boolean {
+  const m = (error instanceof Error ? error.message : String(error)).toLowerCase();
+  return [
+    'timeout',
+    'timed out',
+    'socket',
+    'econnreset',
+    'econnrefused',
+    'try again later',
+    'too many requests',
+    'service unavailable',
+    'bad gateway',
+  ].some((t) => m.includes(t));
+}
+
+export interface SubmitProofAttestationResult extends ProofAttestationSubmission {
+  attestation: ProofAttestation;
+  attempts: number;
 }
 
 export interface ProofShareRequester {
@@ -354,10 +406,23 @@ export class ProofOfDeliveryService {
         signature,
         signedAt,
       },
+      attestation: { status: 'pending', attempts: 0, updatedAt: signedAt },
     };
 
     delivery.proofOfDelivery = proofOfDelivery;
     await delivery.save();
+
+    // #374: stamp the photo hash on-chain at upload time, fail-soft — a
+    // chain outage or unconfigured signer leaves status pending/failed
+    // (DLQ'd) and never fails the upload itself.
+    await this.attestAfterUpload(deliveryId).catch((error: unknown) => {
+      logger.warn(
+        `[ProofOfDeliveryService] Attestation after upload deferred — delivery=${deliveryId}: ` +
+          (error instanceof Error ? error.message : String(error)),
+      );
+    });
+    const refreshed = await Delivery.findById(deliveryId);
+    if (refreshed) return refreshed;
 
     logger.info(
       `[ProofOfDeliveryService] Uploaded — delivery=${deliveryId} uploadedBy=${uploadedBy} ` +
@@ -424,6 +489,138 @@ export class ProofOfDeliveryService {
     const expectedBuffer = Buffer.from(expected, 'hex');
     return (
       actual.length === expectedBuffer.length && crypto.timingSafeEqual(actual, expectedBuffer)
+    );
+  }
+  /** Build the attestation from the persisted proof, integrity-checked. */
+  async buildAttestation(deliveryId: string): Promise<ProofAttestation> {
+    if (!Types.ObjectId.isValid(deliveryId)) {
+      throw new AppError('Invalid delivery ID format.', StatusCodes.BAD_REQUEST);
+    }
+    const delivery = await Delivery.findById(deliveryId).select('proofOfDelivery');
+    if (!delivery) throw new AppError('Delivery not found.', StatusCodes.NOT_FOUND);
+    const proof = delivery.proofOfDelivery;
+    if (!proof?.signedPayload?.canonicalPayload || !proof.signedPayload.signature) {
+      throw new AppError(
+        'Proof of delivery with a signed payload is required before attestation.',
+        StatusCodes.UNPROCESSABLE_ENTITY,
+      );
+    }
+    const payload = proof.signedPayload.payload ?? {};
+    const photoHash = typeof payload.photoHash === 'string' ? payload.photoHash : undefined;
+    if (!photoHash || photoHash !== proof.contentHash) {
+      throw new AppError(
+        'Persisted proof content hash does not match the signed payload photo hash.',
+        StatusCodes.UNPROCESSABLE_ENTITY,
+      );
+    }
+    if (!this.verifySignedPayload(proof)) {
+      throw new AppError(
+        'Proof of delivery signed payload failed signature verification.',
+        StatusCodes.UNPROCESSABLE_ENTITY,
+      );
+    }
+    return {
+      type: 'proof_of_delivery_attestation',
+      schema: 'swiftchain.pod.v1',
+      deliveryId,
+      driverId: typeof payload.driverId === 'string' ? payload.driverId : proof.uploadedBy,
+      photoHash,
+      photoRef: typeof payload.photoRef === 'string' ? payload.photoRef : proof.storageKey,
+      canonicalPayload: proof.signedPayload.canonicalPayload,
+      signature: proof.signedPayload.signature,
+    };
+  }
+
+  /**
+   * Submit attestation with transient retry; persist status on the proof
+   * record; terminal failure dead-letters and throws 502. Already-submitted
+   * proofs return the recorded submission without resubmitting (recovery).
+   */
+  async submitAttestation(
+    deliveryId: string,
+    rpc?: ProofAttestationRpcClient,
+    options: SubmitProofAttestationOptions = {},
+  ): Promise<SubmitProofAttestationResult> {
+    const existing = await Delivery.findById(deliveryId).select('proofOfDelivery');
+    const prior = existing?.proofOfDelivery?.attestation;
+    if (prior?.status === 'submitted' && prior.transactionHash) {
+      return {
+        transactionHash: prior.transactionHash,
+        ledger: prior.ledger,
+        attestation: await this.buildAttestation(deliveryId),
+        attempts: 0,
+      };
+    }
+    const attestation = await this.buildAttestation(deliveryId);
+    const client = rpc ?? (await this.defaultAttestationClient());
+    let attempts = 0;
+    try {
+      const submission = await withRetry(
+        async () => {
+          attempts += 1;
+          const result = await client.submitAttestation(attestation);
+          if (!result?.transactionHash)
+            throw new Error('Attestation RPC returned no transaction hash.');
+          return result;
+        },
+        {
+          maxAttempts: options.maxAttempts ?? env.SOROBAN_RPC_MAX_RETRIES,
+          baseDelayMs: options.baseDelayMs ?? env.SOROBAN_RPC_RETRY_BASE_MS,
+          maxDelayMs: options.maxDelayMs ?? env.SOROBAN_RPC_RETRY_MAX_MS,
+          operationName: 'submitProofAttestation',
+          isRetryable: isTransientAttestationError,
+        },
+      );
+      await this.recordAttestationStatus(deliveryId, {
+        status: 'submitted',
+        transactionHash: submission.transactionHash,
+        ledger: submission.ledger,
+        attempts: (prior?.attempts ?? 0) + attempts,
+        submittedAt: new Date(),
+        updatedAt: new Date(),
+      });
+      return { ...submission, attestation, attempts };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      await this.recordAttestationStatus(deliveryId, {
+        status: 'failed',
+        attempts: (prior?.attempts ?? 0) + attempts,
+        lastError: message,
+        updatedAt: new Date(),
+      }).catch(() => undefined);
+      await dlqService.addEntry(attestation, message).catch(() => undefined);
+      throw new AppError(
+        `Proof-of-delivery attestation submission failed: ${message}`,
+        StatusCodes.BAD_GATEWAY,
+      );
+    }
+  }
+
+  /** Upload-time hook: submit only when a signer/contract are configured. */
+  async attestAfterUpload(deliveryId: string): Promise<void> {
+    const { SorobanProofAttestationRpcClient } = await import('./proofAttestationRpcClient');
+    const client = new SorobanProofAttestationRpcClient();
+    if (!client.isConfigured()) {
+      logger.info(
+        `[ProofOfDeliveryService] Attestation pending (signer/contract unconfigured) — delivery=${deliveryId}`,
+      );
+      return;
+    }
+    await this.submitAttestation(deliveryId, client);
+  }
+
+  private async defaultAttestationClient(): Promise<ProofAttestationRpcClient> {
+    const { SorobanProofAttestationRpcClient } = await import('./proofAttestationRpcClient');
+    return new SorobanProofAttestationRpcClient();
+  }
+
+  private async recordAttestationStatus(
+    deliveryId: string,
+    attestation: NonNullable<IProofOfDelivery['attestation']>,
+  ): Promise<void> {
+    await Delivery.updateOne(
+      { _id: deliveryId },
+      { $set: { 'proofOfDelivery.attestation': attestation } },
     );
   }
 }

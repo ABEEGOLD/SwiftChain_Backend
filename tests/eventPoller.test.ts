@@ -573,9 +573,12 @@ describe('EventPoller', () => {
 
       await createPoller(rpc, jest.fn().mockRejectedValue(new Error('boom'))).pollOnce();
 
-      expect(logLines('error', '[EventPoller] Handler failed')).toEqual([
-        expect.objectContaining({ ledgerSeq: 101, entityId: null }),
-      ]);
+      expect(
+        logLines(
+          'error',
+          '[EventPoller] Event payload validation failed — skipping handler dispatch',
+        ),
+      ).toEqual([expect.objectContaining({ ledgerSeq: 101, entityId: null })]);
     });
   });
 

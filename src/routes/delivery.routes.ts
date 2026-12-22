@@ -13,7 +13,11 @@ import { UserRole } from '../interfaces/IUser';
 import { estimateFeeSchema } from '../validators/pricingValidator';
 import { pricingController } from '../controllers/pricingController';
 import { buildQueryOptions } from '../middlewares/queryMiddleware';
-import { verifyHandoffQr } from '../controllers/handoffController';
+import {
+  verifyHandoffQr,
+  getHandoffStatus,
+  revokeHandoffToken,
+} from '../controllers/handoffController';
 
 /** Shared query contract for the delivery list endpoints (docs/query-contract.md). */
 const deliveryListQuery = buildQueryOptions({
@@ -405,6 +409,117 @@ router.get(
   deliveryController.generateHandoffQrCode.bind(deliveryController),
 );
 
+/**
+ * @openapi
+ * /v1/deliveries/{id}/handoff/verify:
+ *   post:
+ *     tags: [Deliveries]
+ *     summary: Verify a handoff QR token (one-time)
+ *     description: |
+ *       Verifies the scanned token against its lifecycle state. Only a
+ *       token in the `issued` state can verify, exactly once; reused,
+ *       expired and revoked tokens are rejected. Every scan attempt is
+ *       persisted on the token and in the audit log.
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema:
+ *           type: string
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [token]
+ *             properties:
+ *               token:
+ *                 type: string
+ *     responses:
+ *       200:
+ *         description: Handoff verified; token state is now `verified`
+ *       400:
+ *         description: Invalid token, or token belongs to another delivery
+ *       401:
+ *         $ref: '#/components/responses/Unauthorized'
+ *       404:
+ *         $ref: '#/components/responses/NotFound'
+ *       409:
+ *         description: Token already used (reused) or revoked
+ *       410:
+ *         description: Token expired
+ */
 router.post('/:id/handoff/verify', authenticate, verifyHandoffQr);
+
+/**
+ * @openapi
+ * /v1/deliveries/{id}/handoff/status:
+ *   get:
+ *     tags: [Deliveries]
+ *     summary: Get handoff token lifecycle state
+ *     description: |
+ *       Returns the current state (`issued`, `verified`, `expired` or
+ *       `revoked`, or null when no token was ever issued) of the latest
+ *       handoff token for the delivery, with lifecycle timestamps and the
+ *       number of persisted scan attempts. The token hash is never exposed.
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema:
+ *           type: string
+ *     responses:
+ *       200:
+ *         description: Handoff token status
+ *       401:
+ *         $ref: '#/components/responses/Unauthorized'
+ *       404:
+ *         $ref: '#/components/responses/NotFound'
+ */
+router.get('/:id/handoff/status', authenticate, getHandoffStatus);
+
+/**
+ * @openapi
+ * /v1/deliveries/{id}/handoff/revoke:
+ *   post:
+ *     tags: [Deliveries]
+ *     summary: Revoke the current handoff token
+ *     description: |
+ *       Transitions the delivery's current token from `issued` to
+ *       `revoked`. Tokens already verified, expired or revoked cannot be
+ *       revoked (409).
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema:
+ *           type: string
+ *     requestBody:
+ *       required: false
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             properties:
+ *               reason:
+ *                 type: string
+ *     responses:
+ *       200:
+ *         description: Handoff token revoked
+ *       401:
+ *         $ref: '#/components/responses/Unauthorized'
+ *       404:
+ *         $ref: '#/components/responses/NotFound'
+ *       409:
+ *         description: Token is not in the `issued` state
+ */
+router.post('/:id/handoff/revoke', authenticate, revokeHandoffToken);
 
 export default router;

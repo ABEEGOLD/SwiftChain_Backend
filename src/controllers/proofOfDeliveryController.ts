@@ -171,3 +171,33 @@ export const revokeProofShareLinkHandler = async (
     next(error);
   }
 };
+
+/**
+ * POST /api/v1/deliveries/:id/proof-of-delivery/attestation
+ * (Re)submit the photo-hash attestation on-chain (#374 recovery path).
+ */
+export const submitProofAttestationHandler = async (
+  req: Request<{ id: string }>,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  try {
+    const result = await proofOfDeliveryService.submitAttestation(req.params.id);
+    sendSuccess(
+      res,
+      {
+        attestation: {
+          status: 'submitted',
+          photoHash: result.attestation.photoHash,
+          transactionHash: result.transactionHash,
+          ledger: result.ledger,
+          attempts: result.attempts,
+        },
+      },
+      'Proof of delivery attestation submitted',
+      StatusCodes.OK,
+    );
+  } catch (error) {
+    next(error);
+  }
+};
