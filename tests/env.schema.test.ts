@@ -106,11 +106,15 @@ describe('config/env schema', () => {
   });
 
   it('rejects INDEXER_POLL_INTERVAL_MS below the minimum of 1000 ms (#323)', async () => {
-    await expect(loadEnv({ INDEXER_POLL_INTERVAL_MS: '500' })).rejects.toThrow(/process.exit called/i);
+    await expect(loadEnv({ INDEXER_POLL_INTERVAL_MS: '500' })).rejects.toThrow(
+      /process.exit called/i,
+    );
   });
 
   it('rejects INDEXER_POLL_INTERVAL_MS above the maximum of 300000 ms (#323)', async () => {
-    await expect(loadEnv({ INDEXER_POLL_INTERVAL_MS: '999999' })).rejects.toThrow(/process.exit called/i);
+    await expect(loadEnv({ INDEXER_POLL_INTERVAL_MS: '999999' })).rejects.toThrow(
+      /process.exit called/i,
+    );
   });
 
   it('defaults INDEXER_POLL_JITTER_RATIO to 0.2 when unset (#323)', async () => {
@@ -129,11 +133,15 @@ describe('config/env schema', () => {
   });
 
   it('rejects INDEXER_POLL_JITTER_RATIO below 0 (#323)', async () => {
-    await expect(loadEnv({ INDEXER_POLL_JITTER_RATIO: '-0.1' })).rejects.toThrow(/process.exit called/i);
+    await expect(loadEnv({ INDEXER_POLL_JITTER_RATIO: '-0.1' })).rejects.toThrow(
+      /process.exit called/i,
+    );
   });
 
   it('rejects INDEXER_POLL_JITTER_RATIO above 0.5 (#323)', async () => {
-    await expect(loadEnv({ INDEXER_POLL_JITTER_RATIO: '0.6' })).rejects.toThrow(/process.exit called/i);
+    await expect(loadEnv({ INDEXER_POLL_JITTER_RATIO: '0.6' })).rejects.toThrow(
+      /process.exit called/i,
+    );
   });
 
   it('exposes exactly one canonical entry for every previously duplicated key', async () => {
