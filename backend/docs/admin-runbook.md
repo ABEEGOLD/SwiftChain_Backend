@@ -426,6 +426,31 @@ Resolution records the administrator and resolution note in the escrow audit fie
 
 Do not resolve an escrow without confirming the associated delivery, dispute state, on-chain transaction history and financial outcome.
 
+## Proof-Verification Health Metrics
+
+### `GET /api/v1/admin/proof-metrics`
+
+Admin-only endpoint summarizing handoff proof-verification rates, failure reasons, and expiry
+patterns over a configurable interval.
+
+#### Query parameters
+
+* `interval`: `1h`, `24h` (default), `7d`, or `30d`.
+
+#### Response data
+
+* `total`: Total handoff scan attempts in the window.
+* `outcomes`: Breakdown across `success`, `forged`, `expired`, `reused`, `malformed`, and `network-failure`.
+* `successRate` / `failureRate`: Percentages (0–100).
+* `topFailureReasons`: Non-zero failure reasons sorted by count descending.
+* `expiryPatterns`: Hourly buckets of total vs. expired scan attempts.
+
+Prometheus counters/histograms are also exported on `GET /metrics` and `GET /api/v1/metrics`:
+
+* `handoff_verifications_total{outcome}`
+* `handoff_token_lifetime_seconds` (histogram)
+* `qr_v1_legacy_used_total`
+
 ## Audit Logging
 
 Administrative actions are recorded by the `AuditLog` model:

@@ -20,6 +20,8 @@ export enum WebhookEvent {
   DELIVERY_IN_PROGRESS = 'delivery.in_progress',
   DELIVERY_COMPLETED = 'delivery.completed',
   DELIVERY_CANCELLED = 'delivery.cancelled',
+  HANDOFF_VERIFIED = 'handoff.verified',
+  HANDOFF_FAILED = 'handoff.failed',
   DELIVERY_BATCH = 'delivery.batch',
 }
 

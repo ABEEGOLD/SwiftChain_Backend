@@ -757,15 +757,82 @@ socket.on('auth_refresh_ack', (ack) => {
 
 ---
 
+# On-Chain Contract Event Feed
+
+Soroban contract events decoded by the indexer are streamed in real time using versioned, Zod-validated payloads (`src/sockets/eventContracts.ts`).
+
+### Event Names
+
+- `contract_event` — initial emission when a decoded contract event is ingested
+- `contract_event_updated` — emitted when an event's confirmation count or verdict (`pending` → `confirmed`) changes
+
+### Scoping & Rooms
+
+- Delivery-scoped events are emitted to `delivery:<deliveryId>` and `admin:events`.
+- Global/non-delivery events are emitted to `admin:events`.
+- Joining `delivery:<deliveryId>` requires the authenticated user to be a delivery participant (`sender`, `recipient`, `userId`), assigned driver (`driverId`), fleet member/owner, or `admin`.
+- Joining `admin:events` requires `role === 'admin'`.
+
+### `contract_event` Payload (v1)
+
+```ts
+{
+  version: 1,
+  eventId: string,        // stable hash for client deduplication
+  family: 'escrow' | 'delivery' | 'dispute' | 'reputation',
+  eventName: string,      // e.g. 'escrow_funded', 'delivery_status_updated', 'dispute_opened', 'reputation_increased'
+  deliveryId?: string,
+  fleetId?: string,
+  driverAddress?: string,
+  occurredAt: string,     // ISO-8601 timestamp
+  proof: {
+    ledger: number,
+    txHash: string,
+    contractId?: string,
+    timestamp?: number,
+  },
+  confirmation: {
+    confirmations: number,
+    requiredConfirmations: number,
+    verdict: 'pending' | 'confirmed',
+  },
+  payload: Record<string, unknown>,
+}
+```
+
+### `contract_event_updated` Payload (v1)
+
+```ts
+{
+  version: 1,
+  eventId: string,
+  family: 'escrow' | 'delivery' | 'dispute' | 'reputation',
+  eventName: string,
+  deliveryId?: string,
+  proof: { ledger: number, txHash: string, contractId?: string, timestamp?: number },
+  confirmation: {
+    confirmations: number,
+    requiredConfirmations: number,
+    verdict: 'pending' | 'confirmed',
+  },
+  updatedAt: string,
+}
+```
+
+---
+
 # Source of Truth
 
 ```text
 src/sockets/connectionHandler.ts
+src/sockets/deliveryRooms.ts
+src/sockets/eventContracts.ts
 src/sockets/socket.types.ts
 src/sockets/locationHandler.ts
 src/sockets/syncHandler.ts
 src/sockets/socket.service.ts
 src/sockets/sync.service.ts
 src/sockets/messageQueue.ts
+src/services/eventFeedService.ts
 src/config/env.ts
 ```

@@ -351,6 +351,11 @@ SwiftChain_Backend/
 
 ---
 
+The QR handoff payload contract is separate from the HTTP API version. It is specified in
+[`backend/docs/qr-handoff-spec.md`](../backend/docs/qr-handoff-spec.md), with the current v1
+generation and verification implementations in `src/utils/qrToken.ts`,
+`src/services/deliveryService.ts`, and `src/services/handoffService.ts`.
+
 ## 3. Layer Responsibilities
 
 ### 3.1 Controllers
