@@ -14,6 +14,7 @@ import type { ISorobanRpcClient } from './providers/sorobanRpcClient';
 import { defaultSorobanRpcClient } from './providers/adapters';
 import env from '../config/env';
 import AppError from '../utils/AppError';
+import { verificationProofCacheService } from './verificationProofCacheService';
 
 export interface EscrowVerificationRequester {
   id: string;
@@ -113,7 +114,21 @@ export class EscrowVerificationService {
       );
     }
 
-    return this.serializeAtLedger(escrow, latestLedger);
+    const cached = await verificationProofCacheService.get(
+      String(escrow._id),
+      env.STELLAR_NETWORK,
+      latestLedger,
+    );
+    if (cached) return cached;
+
+    const verification = await this.serializeAtLedger(escrow, latestLedger);
+    await verificationProofCacheService.set(
+      String(escrow._id),
+      env.STELLAR_NETWORK,
+      latestLedger,
+      verification,
+    );
+    return verification;
   }
 
   private async assertAccess(

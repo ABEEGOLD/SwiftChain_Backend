@@ -4,6 +4,7 @@ import validate from '../middleware/validate';
 import { requireIdempotencyKey } from '../middlewares/idempotency';
 import { fundEscrowBodySchema } from '../validators/escrowValidator';
 import authenticate from '../middleware/authenticate';
+import { verificationRateLimit } from '../middleware/verificationRateLimit';
 
 /**
  * Escrow routes.
@@ -186,9 +187,21 @@ router.post(
 
 // Every escrow endpoint, including fund, requires a valid JWT.
 
-router.get('/delivery/:deliveryId', escrowController.getByDelivery.bind(escrowController));
-router.get('/contract/:contractId', escrowController.getByContract.bind(escrowController));
-router.get('/:escrowId/verification', escrowController.getVerification.bind(escrowController));
+router.get(
+  '/delivery/:deliveryId',
+  verificationRateLimit,
+  escrowController.getByDelivery.bind(escrowController),
+);
+router.get(
+  '/contract/:contractId',
+  verificationRateLimit,
+  escrowController.getByContract.bind(escrowController),
+);
+router.get(
+  '/:escrowId/verification',
+  verificationRateLimit,
+  escrowController.getVerification.bind(escrowController),
+);
 router.post('/sync', escrowController.sync.bind(escrowController));
 router.post('/release', escrowController.release.bind(escrowController));
 
