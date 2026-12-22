@@ -21,7 +21,29 @@ import type {
 } from '../src/services/providers/routingProvider';
 import type { ISorobanRpcClient } from '../src/services/providers/sorobanRpcClient';
 
-jest.mock('axios');
+// Manual axios mock: automocking breaks @stellar/stellar-sdk's horizon
+// client (pulled in via poolingService -> delivery.service -> sockets ->
+// eventSchemas), which calls axios.create() and reads .interceptors at
+// import time.
+jest.mock('axios', () => {
+  const instance = {
+    get: jest.fn(),
+    post: jest.fn(),
+    interceptors: {
+      request: { use: jest.fn(), eject: jest.fn() },
+      response: { use: jest.fn(), eject: jest.fn() },
+    },
+  };
+  return {
+    __esModule: true,
+    default: {
+      get: jest.fn(),
+      post: jest.fn(),
+      create: jest.fn(() => instance),
+      interceptors: instance.interceptors,
+    },
+  };
+});
 jest.mock('../src/config/logger', () => ({
   info: jest.fn(),
   warn: jest.fn(),
