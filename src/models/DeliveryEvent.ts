@@ -9,6 +9,8 @@ export enum DeliveryMilestone {
   IN_PROGRESS = 'in_progress',
   COMPLETED = 'completed',
   CANCELLED = 'cancelled',
+  ESCROW_VERIFIED = 'escrow_verified',
+  ESCROW_RELEASED = 'escrow_released',
   /**
    * Raised (alongside the `cancelled` status milestone) when a delivery is
    * auto-cancelled because its escrow funding window lapsed — issue #247.
@@ -45,6 +47,8 @@ export interface IDeliveryEvent extends Document {
   occurredAt: Date;
   /** 1-based, gapless, strictly increasing per delivery. */
   seq: number;
+  /** Stable deduplication key for indexer-originated lifecycle attachments. */
+  idempotencyKey?: string;
   createdAt: Date;
 }
 
@@ -71,6 +75,7 @@ const DeliveryEventSchema = new Schema<IDeliveryEvent>(
       min: [1, 'seq starts at 1'],
       validate: { validator: Number.isInteger, message: 'seq must be an integer' },
     },
+    idempotencyKey: { type: String, trim: true },
   },
   // Append-only log: no updatedAt, no version key.
   { timestamps: { createdAt: true, updatedAt: false }, versionKey: false },
@@ -79,6 +84,7 @@ const DeliveryEventSchema = new Schema<IDeliveryEvent>(
 // Ordering is enforced by the database: one seq per delivery, ever.
 DeliveryEventSchema.index({ delivery: 1, seq: 1 }, { unique: true });
 DeliveryEventSchema.index({ delivery: 1, occurredAt: 1 });
+DeliveryEventSchema.index({ idempotencyKey: 1 }, { unique: true, sparse: true });
 
 const DeliveryEvent = mongoose.model<IDeliveryEvent>('DeliveryEvent', DeliveryEventSchema);
 

@@ -33,6 +33,7 @@ import { nextEventLogRetryAt } from '../utils/eventLogBackoff';
 import { computeEventHashFromRpcEvent } from '../utils/eventHash';
 import { handleEscrowFundedEvent } from '../indexer/escrowHandlers';
 import { eventCorrelationService, extractEntityFromRpcEvent } from './eventCorrelationService';
+import { eventFeedService } from './eventFeedService';
 import type { SorobanGetEventsRequest } from './providers/sorobanRpcClient';
 import { defaultSorobanRpcClient } from './providers/adapters';
 import { contractAbiService } from './contractAbiService';
@@ -274,6 +275,7 @@ export class EventPoller implements EventReplayer {
     };
 
     if (fromLedger > toLedger) {
+      eventFeedService.advanceLedger(toLedger);
       indexerLog(
         'debug',
         '[EventPoller] No new ledgers to ingest',
@@ -315,6 +317,8 @@ export class EventPoller implements EventReplayer {
       { $set: { lastProcessedLedger: toLedger, lastProcessedAt: new Date() } },
       { upsert: true },
     );
+
+    eventFeedService.advanceLedger(toLedger);
 
     indexerLog(
       'debug',
@@ -367,17 +371,17 @@ export class EventPoller implements EventReplayer {
   private guardEventPayload(
     subscription: EventSubscription,
     event: StellarRpc.Api.EventResponse,
-  ): void {
+  ): Record<string, unknown> | null {
     if (!this.validatePayloads || subscription.eventType === 'milestone') {
-      return;
+      return null;
     }
 
     const family = subscription.eventType as EventFamily;
     if (!getEventPayloadSchema(family, subscription.topic)) {
-      return;
+      return null;
     }
 
-    validateSorobanEventPayload(family, subscription.topic, event);
+    return validateSorobanEventPayload(family, subscription.topic, event);
   }
 
   /** Find the event an EventLog entry recorded, matching on event id when one was stored. */
@@ -583,36 +587,7 @@ export class EventPoller implements EventReplayer {
       });
 
       try {
-        this.guardEventPayload(subscription, event);
-      } catch (error) {
-        if (!(error instanceof EventPayloadValidationError)) {
-          throw error;
-        }
-        const errorMessage = error.message;
-        record.status = 'failed';
-        statusUpdates.set(key, {
-          _id: record._id,
-          update: {
-            status: 'failed',
-            errorMessage,
-            lastError: errorMessage,
-            nextRetryAt: nextEventLogRetryAt(1),
-          },
-        });
-        indexerLog(
-          'error',
-          '[EventPoller] Event payload validation failed — skipping handler dispatch',
-          context,
-          {
-            topic,
-            transactionHash,
-          },
-        );
-        outcomes.push('failed');
-        continue;
-      }
-
-      try {
+        const decodedPayload = this.guardEventPayload(subscription, event);
         await handle(event);
 
         // Populate the event correlation index for tx/ledger -> off-chain entity lookups (#334).
@@ -636,6 +611,35 @@ export class EventPoller implements EventReplayer {
           });
         }
 
+        if (decodedPayload && eventType !== 'milestone') {
+          const deliveryId =
+            target?.entityType === 'delivery'
+              ? target.entityId
+              : typeof decodedPayload.deliveryId === 'string'
+                ? decodedPayload.deliveryId
+                : typeof decodedPayload.delivery_id === 'string'
+                  ? decodedPayload.delivery_id
+                  : undefined;
+
+          eventFeedService.publishEvent({
+            eventId: eventHash,
+            family: eventType,
+            eventName: topic,
+            deliveryId,
+            driverAddress:
+              typeof decodedPayload.driverAddress === 'string'
+                ? decodedPayload.driverAddress
+                : undefined,
+            occurredAt: event.ledgerClosedAt,
+            proof: {
+              ledger: event.ledger,
+              txHash: transactionHash,
+              contractId: this.options.contractId,
+            },
+            payload: decodedPayload,
+          });
+        }
+
         record.status = 'processed';
         record.processedAt = new Date();
         statusUpdates.set(key, {
@@ -656,11 +660,25 @@ export class EventPoller implements EventReplayer {
             nextRetryAt: nextEventLogRetryAt(1),
           },
         });
-        indexerLog('error', '[EventPoller] Handler failed', context, {
-          topic,
-          transactionHash,
-          error: errorMessage,
-        });
+        if (error instanceof EventPayloadValidationError) {
+          logger.error(
+            '[EventPoller] Event payload validation failed — skipping handler dispatch',
+            {
+              eventType,
+              topic,
+              transactionHash,
+              ledger: event.ledger,
+              issues: error.issues,
+              error: errorMessage,
+            },
+          );
+        } else {
+          indexerLog('error', '[EventPoller] Handler failed', context, {
+            topic,
+            transactionHash,
+            error: errorMessage,
+          });
+        }
         outcomes.push('failed');
       }
     }
