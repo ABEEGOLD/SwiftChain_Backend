@@ -9,6 +9,7 @@ export const escrowVerificationResponseSchema = z
   .object({
     /** Contract version of this response shape. */
     version: z.literal(ESCROW_VERIFICATION_RESPONSE_VERSION),
+    network: z.string().trim().min(1).default('testnet'),
     /** Escrow lifecycle status persisted by the indexer. */
     status: z.nativeEnum(EscrowStatus),
     /** True when RPC is behind the latest persisted proof/indexer ledger. */

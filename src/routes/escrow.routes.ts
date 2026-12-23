@@ -4,6 +4,7 @@ import validate from '../middleware/validate';
 import { requireIdempotencyKey } from '../middlewares/idempotency';
 import { fundEscrowBodySchema } from '../validators/escrowValidator';
 import authenticate from '../middleware/authenticate';
+import { exportEscrowProof } from '../controllers/escrowProofExportController';
 
 /**
  * Escrow routes.
@@ -189,6 +190,7 @@ router.post(
 router.get('/delivery/:deliveryId', escrowController.getByDelivery.bind(escrowController));
 router.get('/contract/:contractId', escrowController.getByContract.bind(escrowController));
 router.get('/:escrowId/verification', escrowController.getVerification.bind(escrowController));
+router.get('/:id/proof/export', exportEscrowProof);
 router.post('/sync', escrowController.sync.bind(escrowController));
 router.post('/release', escrowController.release.bind(escrowController));
 
