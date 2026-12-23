@@ -341,6 +341,37 @@ export class WebhookService {
     }
   }
 
+  /** Dispatch an escrow verification outcome using the normal signed/retryable webhook path. */
+  async dispatchEscrowVerificationEvent(
+    delivery: IDelivery,
+    event: WebhookEvent.ESCROW_VERIFIED | WebhookEvent.ESCROW_DRIFT_DETECTED | WebhookEvent.ESCROW_PROOF_EXPIRED,
+    details: { escrowId: string; network: string; outcome: string; proofReference?: string; driftDelta?: number; expiresAt?: string },
+  ): Promise<void> {
+    const merchantId = delivery.sender ?? delivery.userId;
+    if (!merchantId || !Types.ObjectId.isValid(String(merchantId))) return;
+    try {
+      const subscriptions = await WebhookSubscription.find({ merchantId, isActive: true, events: event }).select('+secret');
+      const payload = {
+        schemaVersion: DEFAULT_WEBHOOK_SCHEMA_VERSION,
+        event,
+        escrowId: details.escrowId,
+        network: details.network,
+        outcome: details.outcome,
+        proofReference: details.proofReference ?? null,
+        driftDelta: details.driftDelta ?? null,
+        expiresAt: details.expiresAt ?? null,
+        occurredAt: new Date().toISOString(),
+      };
+      await Promise.all(subscriptions.map((webhook) =>
+        webhook.allowBatch
+          ? this.queueBatchedAttempt(webhook, event, delivery, payload)
+          : this.createAndSendAttempt(webhook, event, delivery, payload),
+      ));
+    } catch (error) {
+      logger.error(`[WebhookService] Escrow verification event dispatch failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
   /** Create the attempt record, then perform the first send. */
   private async createAndSendAttempt(
     webhook: IWebhookSubscription,

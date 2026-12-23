@@ -150,6 +150,47 @@ class PrometheusMetricsService {
     bucketCounts: TOKEN_LIFETIME_BUCKETS_SECONDS.map(() => 0),
   };
   private qrV1LegacyUsedTotal = 0;
+  private readonly escrowVerifyDuration = new Map<string, HistogramSnapshot>();
+  private readonly escrowVerifyResults = new Map<string, number>();
+  private readonly escrowVerifyFailures = new Map<string, number>();
+  private readonly escrowVerificationEvents = new Map<string, number>();
+  private reconciliationRunsTotal = 0;
+  private reconciliationSkippedTotal = 0;
+  private reconciliationDurationSeconds = 0;
+  private reconciliationLagSeconds = 0;
+
+  public recordReconciliationRun(durationMs: number, lagMs = 0): void {
+    this.reconciliationRunsTotal += 1;
+    this.reconciliationDurationSeconds += Math.max(0, durationMs) / 1000;
+    this.reconciliationLagSeconds = Math.max(this.reconciliationLagSeconds, Math.max(0, lagMs) / 1000);
+  }
+
+  public recordReconciliationSkipped(): void {
+    this.reconciliationSkippedTotal += 1;
+  }
+
+  public recordEscrowVerification(
+    network: string,
+    result: 'verified' | 'drift' | 'failed',
+    durationMs: number,
+  ): void {
+    const safeNetwork = safeMetricLabel(network);
+    const resultKey = `${safeNetwork}:${result}`;
+    this.escrowVerifyResults.set(resultKey, (this.escrowVerifyResults.get(resultKey) ?? 0) + 1);
+    if (result === 'failed') {
+      this.escrowVerifyFailures.set(safeNetwork, (this.escrowVerifyFailures.get(safeNetwork) ?? 0) + 1);
+    }
+    const histogram = this.escrowVerifyDuration.get(safeNetwork) ?? { count: 0, sumSeconds: 0, bucketCounts: LATENCY_BUCKETS_SECONDS.map(() => 0) };
+    const seconds = Math.max(0, durationMs) / 1000;
+    histogram.count += 1;
+    histogram.sumSeconds += seconds;
+    LATENCY_BUCKETS_SECONDS.forEach((boundary, index) => { if (seconds <= boundary) histogram.bucketCounts[index] += 1; });
+    this.escrowVerifyDuration.set(safeNetwork, histogram);
+  }
+
+  public recordEscrowVerificationEvent(event: string): void {
+    this.escrowVerificationEvents.set(event, (this.escrowVerificationEvents.get(event) ?? 0) + 1);
+  }
 
   public recordHandoffVerification(
     outcome: ProofVerificationOutcome,
@@ -644,6 +685,24 @@ class PrometheusMetricsService {
       'Total legacy v1 QR tokens accepted during v2 migration.',
       this.qrV1LegacyUsedTotal,
     );
+    lines.push('# HELP escrow_verify_duration_seconds Escrow verification latency by network.', '# TYPE escrow_verify_duration_seconds histogram');
+    for (const [network, histogram] of this.escrowVerifyDuration) {
+      LATENCY_BUCKETS_SECONDS.forEach((boundary, index) => lines.push(`escrow_verify_duration_seconds_bucket${labelsToString({ network, le: boundary })} ${histogram.bucketCounts[index]}`));
+      lines.push(`escrow_verify_duration_seconds_bucket${labelsToString({ network, le: '+Inf' })} ${histogram.count}`);
+      lines.push(`escrow_verify_duration_seconds_sum${labelsToString({ network })} ${histogram.sumSeconds}`);
+      lines.push(`escrow_verify_duration_seconds_count${labelsToString({ network })} ${histogram.count}`);
+    }
+    lines.push('# HELP escrow_verify_result_total Escrow verification outcomes.', '# TYPE escrow_verify_result_total counter');
+    for (const [key, value] of this.escrowVerifyResults) {
+      const [network, result] = key.split(':');
+      lines.push(`escrow_verify_result_total${labelsToString({ network, result })} ${value}`);
+    }
+    lines.push('# HELP escrow_verification_events_total Webhook verification events emitted.', '# TYPE escrow_verification_events_total counter');
+    for (const [event, value] of this.escrowVerificationEvents) lines.push(`escrow_verification_events_total${labelsToString({ event })} ${value}`);
+    gauge('escrow_reconciliation_runs_total', 'Completed escrow reconciliation runs.', this.reconciliationRunsTotal);
+    counter('escrow_reconciliation_skipped_total', 'Reconciliation runs skipped due to overlap.', this.reconciliationSkippedTotal);
+    gauge('escrow_reconciliation_duration_seconds_total', 'Cumulative reconciliation runtime.', this.reconciliationDurationSeconds);
+    gauge('escrow_reconciliation_lag_seconds', 'Maximum observed reconciliation scheduling lag.', this.reconciliationLagSeconds);
 
     return lines.join('\n') + '\n';
   }
