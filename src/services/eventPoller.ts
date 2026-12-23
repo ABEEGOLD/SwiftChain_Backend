@@ -34,6 +34,7 @@ import { computeEventHashFromRpcEvent } from '../utils/eventHash';
 import { handleEscrowFundedEvent } from '../indexer/escrowHandlers';
 import { eventCorrelationService, extractEntityFromRpcEvent } from './eventCorrelationService';
 import { eventFeedService } from './eventFeedService';
+import prometheusMetricsService from './prometheusMetricsService';
 import type { SorobanGetEventsRequest } from './providers/sorobanRpcClient';
 import { defaultSorobanRpcClient } from './providers/adapters';
 import { contractAbiService } from './contractAbiService';
@@ -138,6 +139,11 @@ export function computeJitteredInterval(baseMs: number, ratio: number): number {
   return Math.round(baseMs - variation + Math.random() * variation * 2);
 }
 
+export function computeEmptyBackoff(baseMs: number, emptyRuns: number, threshold: number, maxMs: number): number {
+  if (emptyRuns < threshold) return baseMs;
+  return Math.min(maxMs, baseMs * 2 ** Math.max(0, emptyRuns - threshold));
+}
+
 /** Topic filter key as the RPC node expects it: the base64 XDR of the symbol. */
 const topicKey = (topic: string): string => xdr.ScVal.scvSymbol(topic).toXDR('base64');
 
@@ -194,6 +200,7 @@ export class EventPoller implements EventReplayer {
   private readonly batchSize: number;
   private timer: ReturnType<typeof setInterval> | null = null;
   private inFlight: Promise<void> | null = null;
+  private consecutiveEmptyRuns = 0;
 
   constructor(options: EventPollerOptions) {
     this.options = options;
@@ -218,13 +225,17 @@ export class EventPoller implements EventReplayer {
   /** Begin polling on the configured interval. Idempotent. */
   start(): void {
     if (this.timer) return;
-    this.timer = setInterval(
-      () => {
-        void this.runCycle();
-      },
-      computeJitteredInterval(this.options.intervalMs, this.jitterRatio),
-    );
-    void this.runCycle();
+    const schedule = (): void => {
+      if (this.timer === null) return;
+      const interval = computeJitteredInterval(this.currentIntervalMs(), this.jitterRatio);
+      prometheusMetricsService.recordIndexerPollState(interval, this.consecutiveEmptyRuns);
+      this.timer = setTimeout(() => {
+        void this.runCycle().finally(schedule);
+      }, interval);
+    };
+    this.timer = setTimeout(() => {
+      void this.runCycle().finally(schedule);
+    }, 0);
   }
 
   /** Stop scheduling new cycles. A cycle already in flight runs to completion. */
@@ -273,9 +284,14 @@ export class EventPoller implements EventReplayer {
       duplicates: 0,
       failed: 0,
     };
+    const updateEmptyState = (): void => {
+      this.consecutiveEmptyRuns = result.fetched === 0 ? this.consecutiveEmptyRuns + 1 : 0;
+      prometheusMetricsService.recordIndexerPollState(this.currentIntervalMs(), this.consecutiveEmptyRuns);
+    };
 
     if (fromLedger > toLedger) {
       eventFeedService.advanceLedger(toLedger);
+      updateEmptyState();
       indexerLog(
         'debug',
         '[EventPoller] No new ledgers to ingest',
@@ -319,6 +335,7 @@ export class EventPoller implements EventReplayer {
     );
 
     eventFeedService.advanceLedger(toLedger);
+    updateEmptyState();
 
     indexerLog(
       'debug',
@@ -336,6 +353,15 @@ export class EventPoller implements EventReplayer {
     );
 
     return result;
+  }
+
+  private currentIntervalMs(): number {
+    return computeEmptyBackoff(
+      this.options.intervalMs,
+      this.consecutiveEmptyRuns,
+      env.INDEXER_EMPTY_BACKOFF_THRESHOLD,
+      env.INDEXER_MAX_EMPTY_BACKOFF_MS,
+    );
   }
 
   /**
