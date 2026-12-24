@@ -32,6 +32,7 @@ import indexerStatusRoutes from './indexerRoutes';
 import poolingRoutes from './poolingRoutes';
 import chatRoutes from './chatRoutes';
 import escrowAdminRoutes from './escrowAdminRoutes';
+import escrowProofExportRoutes from './escrowProofExportRoutes';
 import onboardingRoutes from './onboardingRoutes';
 import handoffRoutes from './handoffRoutes';
 
@@ -69,6 +70,8 @@ router.use('/v1/uploads', uploadRoutes);
 router.use('/v1/webhooks', webhookRoutes);
 router.use('/v1/onboarding', onboardingRoutes);
 router.use('/v1/escrow', escrowRoutes);
+// Plural participant-facing proof export/verify surface (issue #367).
+router.use('/v1/escrows', escrowProofExportRoutes);
 router.use('/v1/indexer', escrowIndexerRoutes);
 // Delivery-created contract events are posted by the indexer worker.
 router.use('/v1/indexer', indexerRoutes);

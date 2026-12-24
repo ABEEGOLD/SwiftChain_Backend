@@ -92,7 +92,16 @@ function makeEvent(params: {
     contractId: CONTRACT_ID,
     txHash: params.txHash,
     topic: [xdr.ScVal.scvSymbol(params.topic), nativeToScVal(params.entityId, { type: 'string' })],
-    value: nativeToScVal({ id: params.entityId }),
+    // Valid payload per family: ingestion validates payloads before dispatch.
+    value: nativeToScVal(
+      params.topic === 'delivery_created'
+        ? { delivery_id: params.entityId, contract_id: CONTRACT_ID }
+        : params.topic === 'escrow_funded'
+          ? { amount: 100, asset: 'XLM', funded_by: 'GFUNDER1' }
+          : params.topic === 'dispute_opened'
+            ? { delivery_id: 'DLV-CORR-1', opened_by: 'GOPENER1' }
+            : { points: 10 },
+    ),
     inSuccessfulContractCall: true,
     pagingToken: params.id,
   } as unknown as StellarRpc.Api.EventResponse;

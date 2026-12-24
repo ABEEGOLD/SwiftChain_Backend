@@ -13,7 +13,11 @@ import { UserRole } from '../interfaces/IUser';
 import { estimateFeeSchema } from '../validators/pricingValidator';
 import { pricingController } from '../controllers/pricingController';
 import { buildQueryOptions } from '../middlewares/queryMiddleware';
-import { verifyHandoffQr } from '../controllers/handoffController';
+import {
+  verifyHandoffQr,
+  getHandoffStatus,
+  revokeHandoffToken,
+} from '../controllers/handoffController';
 
 /** Shared query contract for the delivery list endpoints (docs/query-contract.md). */
 const deliveryListQuery = buildQueryOptions({
@@ -356,6 +360,11 @@ router.patch('/:id/restore', deliveryController.restore.bind(deliveryController)
  *       QR encodes a delivery ID and a time-limited HMAC-signed token.
  *
  *       The QR code is only generated if the delivery is in the IN_PROGRESS status.
+ *       Token lifetime is QR_TOKEN_TTL_SECONDS. Regenerating before
+ *       verification atomically invalidates the prior token and is
+ *       audit-logged with its reason; after verification it returns 409.
+ *       Use POST /v1/deliveries/{id}/qrcode/regenerate with { reason } to
+ *       regenerate explicitly.
  *     security:
  *       - bearerAuth: []
  *     parameters:
@@ -398,6 +407,8 @@ router.patch('/:id/restore', deliveryController.restore.bind(deliveryController)
  *         $ref: '#/components/responses/Unauthorized'
  *       404:
  *         $ref: '#/components/responses/NotFound'
+ *       409:
+ *         description: Token already verified, or regenerated concurrently
  */
 router.get(
   '/:id/qrcode',
@@ -405,6 +416,80 @@ router.get(
   deliveryController.generateHandoffQrCode.bind(deliveryController),
 );
 
+router.post(
+  '/:id/qrcode/regenerate',
+  authenticate,
+  deliveryController.generateHandoffQrCode.bind(deliveryController),
+);
+
 router.post('/:id/handoff/verify', authenticate, verifyHandoffQr);
+
+/**
+ * @openapi
+ * /v1/deliveries/{id}/handoff/status:
+ *   get:
+ *     tags: [Deliveries]
+ *     summary: Get handoff token lifecycle state
+ *     description: |
+ *       Returns the current state (`issued`, `verified`, `expired` or
+ *       `revoked`, or null when no token was ever issued) of the latest
+ *       handoff token for the delivery, with lifecycle timestamps and the
+ *       number of persisted scan attempts. The token hash is never exposed.
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema:
+ *           type: string
+ *     responses:
+ *       200:
+ *         description: Handoff token status
+ *       401:
+ *         $ref: '#/components/responses/Unauthorized'
+ *       404:
+ *         $ref: '#/components/responses/NotFound'
+ */
+router.get('/:id/handoff/status', authenticate, getHandoffStatus);
+
+/**
+ * @openapi
+ * /v1/deliveries/{id}/handoff/revoke:
+ *   post:
+ *     tags: [Deliveries]
+ *     summary: Revoke the current handoff token
+ *     description: |
+ *       Transitions the delivery's current token from `issued` to
+ *       `revoked`. Tokens already verified, expired or revoked cannot be
+ *       revoked (409).
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema:
+ *           type: string
+ *     requestBody:
+ *       required: false
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             properties:
+ *               reason:
+ *                 type: string
+ *     responses:
+ *       200:
+ *         description: Handoff token revoked
+ *       401:
+ *         $ref: '#/components/responses/Unauthorized'
+ *       404:
+ *         $ref: '#/components/responses/NotFound'
+ *       409:
+ *         description: Token is not in the `issued` state
+ */
+router.post('/:id/handoff/revoke', authenticate, revokeHandoffToken);
 
 export default router;

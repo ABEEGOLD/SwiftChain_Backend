@@ -8,7 +8,7 @@
 
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
-import { rpc as StellarRpc, xdr } from '@stellar/stellar-sdk';
+import { nativeToScVal, rpc as StellarRpc, xdr } from '@stellar/stellar-sdk';
 import EventLog from '../../src/models/EventLog';
 import { IndexerStatus } from '../../src/models/IndexerStatus';
 import { IndexerAlert } from '../../src/models/IndexerAlert';
@@ -65,8 +65,10 @@ const makeEvent = (ledger: number, txHash: string): StellarRpc.Api.EventResponse
     ledgerClosedAt: '2026-11-25T00:00:00Z',
     contractId: CONTRACT_ID,
     txHash,
-    topic: [xdr.ScVal.scvSymbol(TOPIC)],
-    value: xdr.ScVal.scvVoid(),
+    // Valid escrow_funded payload: ingestion validates payloads before
+    // dispatch, so a void value would be rejected as malformed.
+    topic: [xdr.ScVal.scvSymbol(TOPIC), nativeToScVal(`DLV-${ledger}`, { type: 'string' })],
+    value: nativeToScVal({ amount: 100, asset: 'XLM', funded_by: 'GFUNDER1' }),
     inSuccessfulContractCall: true,
     pagingToken: `ev-${ledger}`,
   }) as unknown as StellarRpc.Api.EventResponse;
