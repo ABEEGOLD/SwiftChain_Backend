@@ -358,6 +358,15 @@ export class ProofOfDeliveryService {
       );
     }
 
+    // Coordinates are optional on the photo itself (the handoff confirmation
+    // is where location is required), but a half-supplied or out-of-range
+    // pair must not be signed into the completion payload.
+    let latitude: number | null = null;
+    let longitude: number | null = null;
+    if (input.latitude !== undefined || input.longitude !== undefined) {
+      ({ latitude, longitude } = validateHandoffLocation(input.latitude, input.longitude));
+    }
+
     const maxBytes = env.PROOF_OF_DELIVERY_MAX_SIZE_MB * 1024 * 1024;
     if (sizeBytes > maxBytes) {
       throw new AppError(
@@ -375,21 +384,21 @@ export class ProofOfDeliveryService {
 
     const contentHash = crypto.createHash('sha256').update(buffer).digest('hex');
     const signedAt = new Date();
-    const payload = {
-      schema: 'swiftchain.pod.v1',
+    // A handoff confirmation captured before the photo is bound into the
+    // completion payload here; one captured afterwards re-binds it in
+    // driverHandoffService. Either way the attestation hash covers the
+    // confirmed location + timestamp.
+    const handoffConfirmation = delivery.handoffConfirmation ?? null;
+    const attestation = buildCompletionAttestation({
       deliveryId,
       driverId: uploadedBy,
       photoHash: contentHash,
       photoRef: stored.key,
-      latitude: input.latitude ?? null,
-      longitude: input.longitude ?? null,
-      timestamp: signedAt.toISOString(),
-    };
-    const canonicalPayload = JSON.stringify(payload);
-    const signature = crypto
-      .createHmac('sha256', env.POD_ATTESTATION_SECRET)
-      .update(canonicalPayload)
-      .digest('hex');
+      latitude,
+      longitude,
+      timestamp: signedAt,
+      handoffConfirmation,
+    });
 
     const proofOfDelivery: IProofOfDelivery = {
       storageKey: stored.key,
@@ -400,10 +409,12 @@ export class ProofOfDeliveryService {
       uploadedBy,
       uploadedAt: signedAt,
       contentHash,
+      ...(handoffConfirmation ? { handoffConfirmation } : {}),
       signedPayload: {
-        payload,
-        canonicalPayload,
-        signature,
+        payload: attestation.payload,
+        canonicalPayload: attestation.canonicalPayload,
+        signature: attestation.signature,
+        attestationHash: attestation.attestationHash,
         signedAt,
       },
       attestation: { status: 'pending', attempts: 0, updatedAt: signedAt },
@@ -438,14 +449,28 @@ export class ProofOfDeliveryService {
    * @throws {AppError} 400 — malformed delivery id.
    * @throws {AppError} 404 — delivery not found.
    */
-  async getProofOfDelivery(deliveryId: string): Promise<IProofOfDelivery | null> {
+  async getProofOfDelivery(
+    deliveryId: string,
+    requester?: HandoffRequester,
+  ): Promise<IProofOfDelivery | null> {
     if (!Types.ObjectId.isValid(deliveryId)) {
       throw new AppError('Invalid delivery ID format.', StatusCodes.BAD_REQUEST);
     }
 
-    const delivery = await Delivery.findById(deliveryId).select('proofOfDelivery');
+    const delivery = await Delivery.findById(deliveryId).select(
+      'proofOfDelivery handoffConfirmation userId driverId sender recipient',
+    );
     if (!delivery) {
       throw new AppError('Delivery not found.', StatusCodes.NOT_FOUND);
+    }
+
+    // HTTP reads pass the requester and are restricted to the delivery's
+    // participants (and admins); internal callers may omit it.
+    if (requester && !isDeliveryParticipant(delivery, requester)) {
+      throw new AppError(
+        "You are not allowed to view this delivery's proof of delivery.",
+        StatusCodes.FORBIDDEN,
+      );
     }
 
     return delivery.proofOfDelivery ?? null;

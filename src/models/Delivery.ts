@@ -42,6 +42,8 @@ export interface IDelivery extends Document {
   estimatedDuration?: number;
   actualDuration?: number;
   proofOfDelivery?: IProofOfDelivery;
+  /** Driver handoff confirmation (issue #379); mirrored onto the proof record. */
+  handoffConfirmation?: IDriverHandoffConfirmation;
   proofShareCount?: number;
   handoffTokenHash?: string;
   handoffTokenExpiresAt?: Date;
@@ -108,6 +110,21 @@ export interface IPackage {
   requiresSignature?: boolean;
 }
 
+/**
+ * Where and when the assigned driver confirmed the handoff (issue #379).
+ * `capturedAt` is the validated client capture time; `confirmedAt` is when
+ * the server recorded it. Bound into the proof completion payload, so the
+ * attestation hash covers this place and time.
+ */
+export interface IDriverHandoffConfirmation {
+  driverId: string;
+  latitude: number;
+  longitude: number;
+  accuracyMeters?: number;
+  capturedAt: Date;
+  confirmedAt: Date;
+}
+
 /** Image evidence a driver uploads to prove a delivery was completed. */
 export interface IProofOfDelivery {
   /** Backend-specific object key (S3 key or local relative path). */
@@ -121,10 +138,14 @@ export interface IProofOfDelivery {
   uploadedBy: string;
   uploadedAt: Date;
   contentHash: string;
+  /** Handoff confirmation bound into `signedPayload` (issue #379). */
+  handoffConfirmation?: IDriverHandoffConfirmation;
   signedPayload?: {
     payload: Record<string, unknown>;
     canonicalPayload: string;
     signature: string;
+    /** sha256(canonicalPayload); the value an on-chain submission would anchor. */
+    attestationHash?: string;
     signedAt: Date;
   };
   /** On-chain attestation of `contentHash` (issue #374). */
@@ -181,6 +202,7 @@ const DeliverySchema = new Schema<IDelivery>(
     estimatedDuration: { type: Number },
     actualDuration: { type: Number },
     proofOfDelivery: { type: Schema.Types.Mixed },
+    handoffConfirmation: { type: Schema.Types.Mixed },
     proofShareCount: { type: Number, default: 0, min: 0 },
     handoffTokenHash: { type: String, select: false },
     handoffTokenExpiresAt: { type: Date, select: false },

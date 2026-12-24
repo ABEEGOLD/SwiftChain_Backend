@@ -18,6 +18,7 @@ import auditService, { HandoffAuditOutcome } from './auditService';
 import { notificationService } from './notificationService';
 import { webhookService } from './webhookService';
 import { emitHandoffEvent } from '../sockets/connectionHandler';
+import deliveryQrService from './deliveryQrService';
 import prometheusMetricsService, { ProofVerificationOutcome } from './prometheusMetricsService';
 
 export interface VerifyHandoffInput {
@@ -153,6 +154,43 @@ export class HandoffService {
         'forged',
       );
       throw new AppError('QR token does not belong to this delivery', StatusCodes.BAD_REQUEST);
+    }
+
+    // #377 anti-replay: atomically claim the token nonce before marking the
+    // delivery used. A replayed/revoked token is rejected (409) and
+    // audit-logged inside claimHandoffToken; still emit main's failure
+    // notification and record upstream's proof-verification metric (the
+    // claim intercepts replays before the reused check below) so
+    // subscribers and metrics see the rejected attempt.
+    try {
+      await deliveryQrService.claimHandoffToken(token, deliveryId, { device, ip, actorId });
+    } catch (error) {
+      const isConflict = error instanceof AppError && error.statusCode === StatusCodes.CONFLICT;
+      prometheusMetricsService.recordHandoffVerification(
+        isConflict
+          ? 'reused'
+          : error instanceof Error && error.message.includes('expired')
+            ? 'expired'
+            : 'network-failure',
+        tokenLifetimeSeconds,
+      );
+      try {
+        const failedDelivery = await Delivery.findById(deliveryId);
+        if (failedDelivery) {
+          await this.notifyFailure(
+            failedDelivery,
+            error instanceof Error ? error.message : 'QR token is already used',
+          );
+        }
+      } catch {
+        // Notification failures must never replace the verification outcome.
+      }
+      // Preserve main's HTTP contract for replayed tokens; the claim
+      // service's own message distinguishes revocation for direct callers.
+      if (isConflict) {
+        throw new AppError('QR token is expired or already used', StatusCodes.CONFLICT);
+      }
+      throw error;
     }
 
     let delivery: IDelivery | null;
