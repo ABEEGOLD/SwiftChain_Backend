@@ -1,109 +1,144 @@
 import { Request, Response, NextFunction } from 'express';
 import { StatusCodes } from 'http-status-codes';
+import type { IUser } from '../interfaces/IUser';
+import logger from '../config/logger';
+import { deliveryProofService } from '../services/deliveryProofService';
+import handoffTokenService, { HandoffScanContext } from '../services/handoffTokenService';
+import handoffService from '../services/handoffService';
 import AppError from '../utils/AppError';
 import { sendSuccess } from '../utils/responseWrapper';
-import { driverHandoffService } from '../services/driverHandoffService';
-import handoffService from '../services/handoffService';
-import type { IUser } from '../interfaces/IUser';
 
-function currentUser(req: Request): IUser {
+/**
+ * Handoff (QR) token lifecycle endpoints (#376) + backend-orchestrated
+ * on-chain completion trigger (#373). State-machine enforcement lives in
+ * handoffTokenService; completion submission in deliveryProofService.
+ * Main's handoffService notifications (socket/notification/webhook) are
+ * emitted around the lifecycle verification — notification-only, since
+ * handoffTokenService already audit-logs every scan attempt.
+ */
+
+function scanContext(req: Request): HandoffScanContext {
   const user = (req as Request & { user?: IUser }).user;
-  if (!user) {
-    throw new AppError('Authentication required.', StatusCodes.UNAUTHORIZED);
-  }
-  return user;
+  return {
+    device: String(req.headers['user-agent'] ?? '').slice(0, 512),
+    ip: req.ip?.slice(0, 64),
+    actorId: user?._id ? String(user._id) : undefined,
+  };
 }
 
-/**
- * POST /api/v1/deliveries/:id/handoff/confirm
- *
- * The assigned driver confirms the handoff with the validated location and
- * capture timestamp. Stored with the delivery/proof record and bound into
- * the completion attestation (see driverHandoffService).
- */
-export async function confirmDriverHandoff(
-  req: Request,
-  res: Response,
-  next: NextFunction,
-): Promise<void> {
-  try {
-    const user = currentUser(req);
-    const { delivery, ...view } = await driverHandoffService.captureHandoffConfirmation({
-      deliveryId: req.params.id,
-      driverId: user._id.toString(),
-      role: user.role,
-      latitude: req.body?.latitude,
-      longitude: req.body?.longitude,
-      accuracyMeters: req.body?.accuracyMeters,
-      capturedAt: req.body?.capturedAt,
-    });
-    sendSuccess(
-      res,
-      { deliveryId: String(delivery._id), ...view },
-      'Handoff confirmed',
-      StatusCodes.CREATED,
-    );
-  } catch (error) {
-    next(error);
-  }
-}
-
-/**
- * GET /api/v1/deliveries/:id/handoff/confirmation
- *
- * Participants (and admins) read the handoff confirmation, completion
- * payload and attestation hash. `onChain.status` stays 'not_submitted'
- * until a real on-chain submission exists.
- */
-export async function getDriverHandoffConfirmation(
-  req: Request,
-  res: Response,
-  next: NextFunction,
-): Promise<void> {
-  try {
-    const user = currentUser(req);
-    const view = await driverHandoffService.getHandoffConfirmation(req.params.id, {
-      id: user._id.toString(),
-      role: user.role,
-    });
-    sendSuccess(res, view, 'Handoff confirmation retrieved successfully', StatusCodes.OK);
-  } catch (error) {
-    next(error);
-  }
-}
-
+/** POST /api/v1/deliveries/:id/handoff/verify — one-time verification. */
 export async function verifyHandoffQr(
   req: Request,
   res: Response,
   next: NextFunction,
 ): Promise<void> {
-  const token = typeof req.body?.token === 'string' ? req.body.token : '';
-  const deliveryId = req.params.id;
-  const device = String(req.headers['user-agent'] ?? '').slice(0, 512);
-  const ip = req.ip?.slice(0, 64);
-  const actorId =
-    (req as Request & { user?: { _id?: unknown } }).user?._id != null
-      ? String((req as Request & { user?: { _id?: unknown } }).user?._id)
-      : undefined;
-
   try {
-    // Main's handoffService owns verification/audit/notifications; the
-    // #377 one-time nonce claim is integrated into verifyHandoff so a
-    // replayed/revoked token is rejected before the delivery is marked used.
-    const result = await handoffService.verifyHandoff({
-      deliveryId,
+    const token = typeof req.body?.token === 'string' ? req.body.token : '';
+    const result = await handoffTokenService.verifyToken({
+      deliveryId: req.params.id,
       token,
-      device,
-      ip,
-      actorId,
+      context: scanContext(req),
     });
-    sendSuccess(res, result, 'Handoff verified', StatusCodes.OK);
+    // #373: submit on-chain completion now handoff is verified. Failure
+    // never undoes verification — service retries/DLQs, delivery stays
+    // in_progress until on-chain success. Outcome reported, not thrown.
+    let proofReference: string | undefined;
+    let verificationReference: string | undefined;
+    try {
+      const refs = await handoffService.notifyHandoffVerified(result.deliveryId);
+      proofReference = refs?.proofReference;
+      verificationReference = refs?.verificationReference;
+    } catch (error) {
+      logger.error(
+        `[Handoff] Verified notification failed — delivery=${result.deliveryId}: ` +
+          `${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+    let onChainCompletion: { outcome: string; transactionHash?: string } = { outcome: 'dlq' };
+    try {
+      const completion = await deliveryProofService.submitOnChainCompletion(result.deliveryId);
+      onChainCompletion = {
+        outcome: completion.outcome,
+        ...(completion.transactionHash ? { transactionHash: completion.transactionHash } : {}),
+      };
+    } catch (error) {
+      logger.error(
+        `[Handoff] On-chain completion trigger failed — delivery=${result.deliveryId}: ` +
+          `${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+    sendSuccess(
+      res,
+      {
+        verified: result.verified,
+        deliveryId: result.deliveryId,
+        state: result.state,
+        verifiedAt: result.verifiedAt,
+        expiresAt: result.expiresAt,
+        proofReference,
+        verificationReference,
+        onChainCompletion,
+      },
+      'Handoff verified',
+      StatusCodes.OK,
+    );
+  } catch (error) {
+    // Align the HTTP contract with main's handoff verification (its
+    // qrReplay e2e pins these statuses/messages); the #376 lifecycle
+    // service keeps its precise internal outcomes (410 expired, revoked).
+    let mapped = error;
+    if (error instanceof AppError) {
+      if (error.message === 'QR token has already been used') {
+        mapped = new AppError('QR token is expired or already used', StatusCodes.CONFLICT);
+      } else if (error.message === 'QR token has expired') {
+        mapped = new AppError('QR token has expired', StatusCodes.BAD_REQUEST);
+      } else if (error.message === 'Invalid QR token') {
+        mapped = new AppError('QR token is invalid', StatusCodes.BAD_REQUEST);
+      }
+    }
+    try {
+      await handoffService.notifyHandoffFailed(
+        req.params.id,
+        mapped instanceof Error ? mapped.message : 'QR token is invalid',
+      );
+    } catch {
+      // Notification failures must never replace the verification outcome.
+    }
+    next(mapped);
+  }
+}
+
+/** GET /api/v1/deliveries/:id/handoff/status */
+export async function getHandoffStatus(
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> {
+  try {
+    const status = await handoffTokenService.getStatus(req.params.id);
+    sendSuccess(res, status, 'Handoff token status retrieved', StatusCodes.OK);
   } catch (error) {
     next(error);
   }
 }
 
-export async function getHandoffStatus(
+/** POST /api/v1/deliveries/:id/handoff/revoke */
+export async function revokeHandoffToken(
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> {
+  try {
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason : undefined;
+    const status = await handoffTokenService.revokeCurrentToken(req.params.id, reason);
+    sendSuccess(res, status, 'Handoff token revoked', StatusCodes.OK);
+  } catch (error) {
+    next(error);
+  }
+}
+
+/** GET /api/v1/handoff/deliveries/:id/status — upstream RBAC/proof status (#544). */
+export async function getDeliveryHandoffStatus(
   req: Request,
   res: Response,
   next: NextFunction,

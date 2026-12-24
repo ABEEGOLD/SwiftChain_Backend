@@ -225,6 +225,69 @@ export const paths: swaggerJSDoc.Paths = {
       },
     },
   },
+  '/v1/deliveries/{id}/proof-of-delivery/attestation': {
+    post: {
+      tags: ['Deliveries'],
+      summary: '(Re)submit the proof-of-delivery photo-hash attestation on-chain',
+      description:
+        'Anchors the persisted SHA-256 photo hash on-chain and returns the attestation status. Safe to retry: an already-submitted attestation is not resubmitted.',
+      security: bearer,
+      parameters: [{ in: 'path', name: 'id', required: true, schema: { type: 'string' } }],
+      responses: {
+        200: { description: 'Attestation status returned' },
+        401: { $ref: '#/components/responses/Unauthorized' },
+        404: { $ref: '#/components/responses/NotFound' },
+        422: { $ref: '#/components/responses/ValidationError' },
+      },
+    },
+  },
+  '/v1/deliveries/{id}/proof/share': {
+    post: {
+      tags: ['Deliveries'],
+      summary: 'Create a shareable proof-of-delivery link',
+      security: bearer,
+      parameters: [{ in: 'path', name: 'id', required: true, schema: { type: 'string' } }],
+      responses: {
+        201: { description: 'Proof share link created' },
+        401: { $ref: '#/components/responses/Unauthorized' },
+        404: { $ref: '#/components/responses/NotFound' },
+      },
+    },
+  },
+  '/v1/deliveries/{id}/proof/share/{shareId}': {
+    delete: {
+      tags: ['Deliveries'],
+      summary: 'Revoke a proof-of-delivery share link',
+      security: bearer,
+      parameters: [
+        { in: 'path', name: 'id', required: true, schema: { type: 'string' } },
+        { in: 'path', name: 'shareId', required: true, schema: { type: 'string' } },
+      ],
+      responses: {
+        200: { description: 'Proof share link revoked' },
+        401: { $ref: '#/components/responses/Unauthorized' },
+        404: { $ref: '#/components/responses/NotFound' },
+      },
+    },
+  },
+  '/v1/deliveries/proof/share/{shareId}': {
+    get: {
+      tags: ['Deliveries'],
+      summary: 'View a shared proof of delivery',
+      description:
+        'Public signed link: requires the deliveryId, expires and signature query parameters issued with the share link.',
+      parameters: [
+        { in: 'path', name: 'shareId', required: true, schema: { type: 'string' } },
+        { in: 'query', name: 'deliveryId', required: true, schema: { type: 'string' } },
+        { in: 'query', name: 'expires', required: true, schema: { type: 'string' } },
+        { in: 'query', name: 'signature', required: true, schema: { type: 'string' } },
+      ],
+      responses: {
+        200: { description: 'Shared proof of delivery page' },
+        404: { $ref: '#/components/responses/NotFound' },
+      },
+    },
+  },
   '/v1/deliveries/fee-estimate': {
     post: {
       tags: ['Deliveries'],

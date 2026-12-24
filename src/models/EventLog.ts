@@ -11,6 +11,7 @@ export interface IEventLog extends Document {
   eventHash?: string | null;
   eventData?: Record<string, unknown>;
   processedAt: Date | null;
+  indexedAt?: Date | null;
   status: 'pending' | 'processed' | 'failed';
   errorMessage?: string | null;
   retries: number;
@@ -79,8 +80,10 @@ const EventLogSchema = new Schema<IEventLog, IEventLogModel>(
     },
     eventData: {
       type: Schema.Types.Mixed,
-      default: null,
+      required: true,
+      default: {},
     },
+    indexedAt: { type: Date, required: false },
     processedAt: {
       type: Date,
       default: null,

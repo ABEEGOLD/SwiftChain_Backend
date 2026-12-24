@@ -9,7 +9,7 @@
 
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
-import { rpc as StellarRpc, xdr } from '@stellar/stellar-sdk';
+import { nativeToScVal, rpc as StellarRpc, xdr } from '@stellar/stellar-sdk';
 import EventLog from '../../src/models/EventLog';
 import { IndexerStatus } from '../../src/models/IndexerStatus';
 import CircuitBreaker from 'opossum';
@@ -129,8 +129,10 @@ const makeEvent = (ledger: number, txHash: string): StellarRpc.Api.EventResponse
     ledgerClosedAt: '2026-11-25T00:00:00Z',
     contractId: CONTRACT_ID,
     txHash,
-    topic: [xdr.ScVal.scvSymbol(TOPIC)],
-    value: xdr.ScVal.scvVoid(),
+    // Valid escrow_funded payload: ingestion validates payloads before
+    // dispatch, so a void value would be rejected as malformed.
+    topic: [xdr.ScVal.scvSymbol(TOPIC), nativeToScVal(`DLV-${ledger}`, { type: 'string' })],
+    value: nativeToScVal({ amount: 100, asset: 'XLM', funded_by: 'GFUNDER1' }),
     inSuccessfulContractCall: true,
     pagingToken: `ev-${ledger}`,
   }) as unknown as StellarRpc.Api.EventResponse;
@@ -172,7 +174,15 @@ describe('Indexer RPC Chaos Tests (#326)', () => {
 
     // start() invokes runCycle() internally — timeout must be caught cleanly (no unhandledRejection)
     poller.start();
-    await new Promise((resolve) => setTimeout(resolve, 120));
+    // Wait for the retry cycle to land instead of a fixed sleep: under load
+    // 120ms is not always enough, and a late cycle would leak into the
+    // next test's checkpoint.
+    const deadline = Date.now() + 10_000;
+    while (Date.now() < deadline) {
+      const status = await IndexerStatus.findOne({ network: NETWORK }).lean();
+      if (processed.length >= 2 && status?.lastProcessedLedger === 105) break;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
     poller.stop();
 
     expect(processed).toEqual(['tx-101', 'tx-102']);

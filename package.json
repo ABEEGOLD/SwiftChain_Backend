@@ -15,7 +15,7 @@
     "format": "prettier --write .",
     "test": "jest",
     "test:coverage": "jest --coverage",
-    "test:e2e:soroban": "RUN_SOROBAN_E2E=true jest tests/e2e/sorobanStandalone.test.ts",
+    "test:e2e:soroban": "RUN_SOROBAN_E2E=true jest tests/e2e/sorobanStandalone.test.ts tests/e2e/qrHandoffRelease.test.ts",
     "test:e2e:qr-replay": "jest --runInBand tests/e2e/qrReplayRejection.test.ts",
     "test:mutation": "stryker run",
     "prepare": "husky install"

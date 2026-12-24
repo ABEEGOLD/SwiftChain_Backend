@@ -259,6 +259,38 @@ export class HandoffService {
   }
 
   /**
+   * Emit main's success notifications for a verification performed by
+   * another authority (the #376 handoffTokenService lifecycle). Returns
+   * the proof/verification references for the response, or null when the
+   * delivery no longer exists. Audit is the caller's responsibility.
+   */
+  async notifyHandoffVerified(
+    deliveryId: string,
+  ): Promise<{ proofReference: string; verificationReference: string } | null> {
+    if (!Types.ObjectId.isValid(deliveryId)) return null;
+    const delivery = await Delivery.findById(deliveryId).select(
+      '+handoffTokenHash +handoffTokenUsedAt',
+    );
+    if (!delivery) return null;
+    const proofReference =
+      delivery.proofOfDelivery?.contentHash ??
+      delivery.proofOfDelivery?.imageUrl ??
+      delivery.handoffTokenHash ??
+      deliveryId;
+    const verificationReference =
+      delivery.handoffTokenUsedAt?.toISOString() ?? new Date().toISOString();
+    await this.notifySuccess(delivery, proofReference, verificationReference);
+    return { proofReference, verificationReference };
+  }
+
+  /** Emit main's failure notifications; audit is the caller's responsibility. */
+  async notifyHandoffFailed(deliveryId: string, reason: string): Promise<void> {
+    if (!Types.ObjectId.isValid(deliveryId)) return;
+    const delivery = await Delivery.findById(deliveryId).select('+handoffTokenHash');
+    if (delivery) await this.notifyFailure(delivery, reason);
+  }
+
+  /**
    * Retrieve the current handoff token lifecycle state and on-chain proof context
    * for a delivery, enforcing participant-only RBAC and tenant isolation.
    */
