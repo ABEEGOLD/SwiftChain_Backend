@@ -92,6 +92,15 @@ function makeEvent(params: {
     contractId: CONTRACT_ID,
     txHash: params.txHash,
     topic: [xdr.ScVal.scvSymbol(params.topic), nativeToScVal(params.entityId, { type: 'string' })],
+    value: nativeToScVal({
+      id: params.entityId,
+      delivery_id: params.entityId,
+      contract_id: CONTRACT_ID,
+      amount: 100,
+      asset: 'XLM',
+      points: 10,
+      driver_address: params.entityId,
+    }),
     // Valid payload per family: ingestion validates payloads before dispatch.
     value: nativeToScVal(
       params.topic === 'delivery_created'

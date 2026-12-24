@@ -577,6 +577,13 @@ describe('EventPoller', () => {
       await setCheckpoint(100);
       const event = buildEvent({ ledger: 101, txHash: 'tx-1' });
       event.topic = [event.topic[0]];
+      event.value = nativeToScVal({
+        deliveryId: 'delivery-101',
+        amount: 100,
+        asset: 'XLM',
+        funded_by: 'GFUNDER123456',
+      });
+      event.topic.splice(1);
       const { rpc } = createFakeRpc(105, [event]);
 
       await createPoller(

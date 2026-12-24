@@ -33,6 +33,11 @@ import { entityIdFromEvent, indexerLog } from '../utils/indexerLog';
 import { nextEventLogRetryAt } from '../utils/eventLogBackoff';
 import { computeEventHashFromRpcEvent } from '../utils/eventHash';
 import { handleEscrowFundedEvent } from '../indexer/escrowHandlers';
+import { eventCorrelationService, extractEntityFromRpcEvent } from './eventCorrelationService';
+import type { SorobanGetEventsRequest } from './providers/sorobanRpcClient';
+import { defaultSorobanRpcClient } from './providers/adapters';
+import prometheusMetricsService from './prometheusMetricsService';
+import { contractAbiService } from './contractAbiService';
 import prometheusMetricsService from './prometheusMetricsService';
 import { eventFeedService } from './eventFeedService';
 import {
@@ -561,6 +566,8 @@ export class EventPoller implements EventReplayer {
       const { payloadHash, eventHash } = prepared;
       const recordedPayloadHash = (record.eventData as { payloadHash?: string } | null)
         ?.payloadHash;
+      if (recordedPayloadHash && recordedPayloadHash !== payloadHash) {
+        prometheusMetricsService.recordIndexerIngestionError();
       if (existingKeys.has(key) && recordedPayloadHash && recordedPayloadHash !== payloadHash) {
         prometheusMetricsService.recordIndexerIngestionError();
         indexerLog('error', '[EventPoller] Conflicting late replay rejected', context, {
@@ -668,6 +675,8 @@ export class EventPoller implements EventReplayer {
         });
         prometheusMetricsService.recordIndexerEventFailed(eventType);
         if (error instanceof EventPayloadValidationError) {
+          prometheusMetricsService.recordIndexerIngestionError();
+          logger.error(
           indexerLog(
             'error',
             '[EventPoller] Event payload validation failed — skipping handler dispatch',
@@ -680,6 +689,7 @@ export class EventPoller implements EventReplayer {
             },
           );
         } else {
+          prometheusMetricsService.recordIndexerEventFailed(eventType);
           indexerLog('error', '[EventPoller] Handler failed', context, {
             topic,
             transactionHash,

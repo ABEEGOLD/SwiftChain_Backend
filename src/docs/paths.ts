@@ -2528,6 +2528,295 @@ export const paths: swaggerJSDoc.Paths = {
       },
     },
   },
+
+  // ─── Handoff verification ───────────────────────────────────────────────────
+  '/v1/deliveries/{id}/handoff/verify': {
+    post: {
+      tags: ['Deliveries'],
+      summary: 'Verify a handoff QR token',
+      description: 'Validates a delivery handoff QR token and records the verification audit.',
+      security: bearer,
+      parameters: [
+        {
+          in: 'path',
+          name: 'id',
+          required: true,
+          schema: { type: 'string' },
+          description: 'Delivery ObjectId',
+        },
+      ],
+      responses: {
+        200: { description: 'Handoff verified' },
+        400: { $ref: '#/components/responses/ValidationError' },
+        401: { $ref: '#/components/responses/Unauthorized' },
+        404: { $ref: '#/components/responses/NotFound' },
+      },
+    },
+  },
+
+  // ─── Escrow proof verification and timeline ─────────────────────────────────
+  '/v1/escrow/public/{escrowId}/verify': {
+    get: {
+      tags: ['Escrow'],
+      summary: 'Verify an escrow proof publicly',
+      description: 'Public verification of an escrow proof by escrow id.',
+      parameters: [
+        {
+          in: 'path',
+          name: 'escrowId',
+          required: true,
+          schema: { type: 'string' },
+          description: 'Escrow id',
+        },
+      ],
+      responses: {
+        200: { description: 'Escrow proof verification result' },
+        404: { $ref: '#/components/responses/NotFound' },
+      },
+    },
+  },
+  '/v1/escrow/public/{escrowId}/proof': {
+    get: {
+      tags: ['Escrow'],
+      summary: 'View an escrow proof publicly',
+      description: 'Public view of an escrow proof by escrow id.',
+      parameters: [
+        {
+          in: 'path',
+          name: 'escrowId',
+          required: true,
+          schema: { type: 'string' },
+          description: 'Escrow id',
+        },
+      ],
+      responses: {
+        200: { description: 'Escrow proof payload' },
+        404: { $ref: '#/components/responses/NotFound' },
+      },
+    },
+  },
+  '/v1/escrow/{escrowId}/verify': {
+    get: {
+      tags: ['Escrow'],
+      summary: 'Verify an escrow proof',
+      description: 'Authenticated verification of an escrow proof by escrow id.',
+      security: bearer,
+      parameters: [
+        {
+          in: 'path',
+          name: 'escrowId',
+          required: true,
+          schema: { type: 'string' },
+          description: 'Escrow id',
+        },
+      ],
+      responses: {
+        200: { description: 'Escrow proof verification result' },
+        401: { $ref: '#/components/responses/Unauthorized' },
+        404: { $ref: '#/components/responses/NotFound' },
+      },
+    },
+  },
+  '/v1/escrow/{escrowId}/proof': {
+    get: {
+      tags: ['Escrow'],
+      summary: 'View an escrow proof',
+      description: 'Authenticated view of an escrow proof by escrow id.',
+      security: bearer,
+      parameters: [
+        {
+          in: 'path',
+          name: 'escrowId',
+          required: true,
+          schema: { type: 'string' },
+          description: 'Escrow id',
+        },
+      ],
+      responses: {
+        200: { description: 'Escrow proof payload' },
+        401: { $ref: '#/components/responses/Unauthorized' },
+        404: { $ref: '#/components/responses/NotFound' },
+      },
+    },
+  },
+  '/v1/escrow/{escrowId}/proof/export': {
+    get: {
+      tags: ['Escrow'],
+      summary: 'Export an escrow proof',
+      description: 'Exports a signed escrow proof document.',
+      security: bearer,
+      parameters: [
+        {
+          in: 'path',
+          name: 'escrowId',
+          required: true,
+          schema: { type: 'string' },
+          description: 'Escrow id',
+        },
+      ],
+      responses: {
+        200: { description: 'Exported escrow proof document' },
+        401: { $ref: '#/components/responses/Unauthorized' },
+        404: { $ref: '#/components/responses/NotFound' },
+      },
+    },
+  },
+  '/v1/escrow/delivery/{deliveryId}/timeline': {
+    get: {
+      tags: ['Escrow'],
+      summary: 'Get the escrow timeline for a delivery',
+      description: 'Returns the proof-bearing chronological escrow activity for a delivery.',
+      security: bearer,
+      parameters: [
+        {
+          in: 'path',
+          name: 'deliveryId',
+          required: true,
+          schema: { type: 'string' },
+          description: 'Delivery id',
+        },
+      ],
+      responses: {
+        200: { description: 'Escrow activity timeline' },
+        401: { $ref: '#/components/responses/Unauthorized' },
+        404: { $ref: '#/components/responses/NotFound' },
+      },
+    },
+  },
+  '/v1/escrow/{escrowId}/timeline': {
+    get: {
+      tags: ['Escrow'],
+      summary: 'Get an escrow timeline',
+      description: 'Returns the proof-bearing chronological activity for an escrow.',
+      security: bearer,
+      parameters: [
+        {
+          in: 'path',
+          name: 'escrowId',
+          required: true,
+          schema: { type: 'string' },
+          description: 'Escrow id',
+        },
+      ],
+      responses: {
+        200: { description: 'Escrow activity timeline' },
+        401: { $ref: '#/components/responses/Unauthorized' },
+        404: { $ref: '#/components/responses/NotFound' },
+      },
+    },
+  },
+
+  // ─── Fleet escrow verification ──────────────────────────────────────────────
+  '/v1/fleets/{id}/escrows/verify': {
+    get: {
+      tags: ['Fleets'],
+      summary: 'Bulk-verify the escrows of a fleet',
+      description: 'Returns a paginated verification summary for the fleet escrows.',
+      security: bearer,
+      parameters: [
+        {
+          in: 'path',
+          name: 'id',
+          required: true,
+          schema: { type: 'string' },
+          description: 'Fleet id',
+        },
+      ],
+      responses: {
+        200: { description: 'Fleet escrow verification summary' },
+        401: { $ref: '#/components/responses/Unauthorized' },
+        404: { $ref: '#/components/responses/NotFound' },
+      },
+    },
+  },
+
+  // ─── Proof-of-delivery share links ──────────────────────────────────────────
+  '/v1/deliveries/proof/share/{shareId}': {
+    get: {
+      tags: ['Deliveries'],
+      summary: 'View a shared proof of delivery',
+      description: 'Publicly view a proof of delivery through a share link.',
+      parameters: [
+        {
+          in: 'path',
+          name: 'shareId',
+          required: true,
+          schema: { type: 'string' },
+          description: 'Proof share id',
+        },
+      ],
+      responses: {
+        200: { description: 'Shared proof of delivery' },
+        404: { $ref: '#/components/responses/NotFound' },
+      },
+    },
+  },
+  '/v1/deliveries/{id}/proof/share': {
+    post: {
+      tags: ['Deliveries'],
+      summary: 'Create a proof-of-delivery share link',
+      description: 'Creates a share link for the delivery proof of delivery.',
+      security: bearer,
+      parameters: [
+        {
+          in: 'path',
+          name: 'id',
+          required: true,
+          schema: { type: 'string' },
+          description: 'Delivery ObjectId',
+        },
+      ],
+      responses: {
+        201: { description: 'Proof share link created' },
+        401: { $ref: '#/components/responses/Unauthorized' },
+        404: { $ref: '#/components/responses/NotFound' },
+      },
+    },
+  },
+  '/v1/deliveries/{id}/proof/share/{shareId}': {
+    delete: {
+      tags: ['Deliveries'],
+      summary: 'Revoke a proof-of-delivery share link',
+      description: 'Revokes an existing proof-of-delivery share link.',
+      security: bearer,
+      parameters: [
+        {
+          in: 'path',
+          name: 'id',
+          required: true,
+          schema: { type: 'string' },
+          description: 'Delivery ObjectId',
+        },
+        {
+          in: 'path',
+          name: 'shareId',
+          required: true,
+          schema: { type: 'string' },
+          description: 'Proof share id',
+        },
+      ],
+      responses: {
+        200: { description: 'Proof share link revoked' },
+        401: { $ref: '#/components/responses/Unauthorized' },
+        404: { $ref: '#/components/responses/NotFound' },
+      },
+    },
+  },
+
+  // ─── Admin verification audit ───────────────────────────────────────────────
+  '/v1/admin/verification-audit': {
+    get: {
+      tags: ['Admin'],
+      summary: 'List verification audit records',
+      description: 'Returns the audit trail of proof verification attempts.',
+      security: bearer,
+      responses: {
+        200: { description: 'Verification audit records' },
+        401: { $ref: '#/components/responses/Unauthorized' },
+        403: { $ref: '#/components/responses/Forbidden' },
+      },
+    },
+  },
 };
 
 export default paths;

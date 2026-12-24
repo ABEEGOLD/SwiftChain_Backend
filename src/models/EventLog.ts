@@ -10,6 +10,8 @@ export interface IEventLog extends Document {
   /** Content-addressed SHA-256 hash over (contractId, topic, payload) + ledgerContext (#336). */
   eventHash?: string | null;
   eventData?: Record<string, unknown>;
+  /** When the indexer first wrote this event row. */
+  indexedAt?: Date | null;
   indexedAt?: Date;
   processedAt: Date | null;
   indexedAt?: Date | null;
@@ -70,6 +72,7 @@ const EventLogSchema = new Schema<IEventLog, IEventLogModel>(
     },
     contractId: {
       type: String,
+      required: false,
       index: true,
       trim: true,
       default: null,
@@ -83,6 +86,9 @@ const EventLogSchema = new Schema<IEventLog, IEventLogModel>(
       type: Schema.Types.Mixed,
       required: true,
       default: {},
+    },
+    indexedAt: { type: Date, required: false },
+    processedAt: { type: Date, required: false, default: null },
     },
     indexedAt: { type: Date, required: false },
     processedAt: {

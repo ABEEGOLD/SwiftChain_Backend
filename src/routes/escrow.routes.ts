@@ -1,8 +1,14 @@
 import { Router } from 'express';
 import { escrowController } from '../controllers/escrow.controller';
+import { escrowTimelineController } from '../controllers/escrowTimeline.controller';
 import validate from '../middleware/validate';
 import { requireIdempotencyKey } from '../middlewares/idempotency';
 import { fundEscrowBodySchema } from '../validators/escrowValidator';
+import {
+  escrowTimelineByDeliveryParamsSchema,
+  escrowTimelineParamsSchema,
+  escrowTimelineQuerySchema,
+} from '../validators/escrowTimelineValidator';
 import authenticate from '../middleware/authenticate';
 
 /**
@@ -188,6 +194,30 @@ router.post(
 
 router.get('/delivery/:deliveryId', escrowController.getByDelivery.bind(escrowController));
 router.get('/contract/:contractId', escrowController.getByContract.bind(escrowController));
+
+// Verification and proof endpoints (cached, versioned proof DTO).
+router.get('/:escrowId/verify', escrowController.verify.bind(escrowController));
+router.get('/:escrowId/proof', escrowController.viewProof.bind(escrowController));
+router.get('/:escrowId/proof/export', escrowController.exportProof.bind(escrowController));
+
+// Proof-bearing chronological activity timeline.
+router.get(
+  '/delivery/:deliveryId/timeline',
+  validate({
+    params: escrowTimelineByDeliveryParamsSchema,
+    query: escrowTimelineQuerySchema,
+  }),
+  escrowTimelineController.getByDeliveryId.bind(escrowTimelineController),
+);
+router.get(
+  '/:escrowId/timeline',
+  validate({
+    params: escrowTimelineParamsSchema,
+    query: escrowTimelineQuerySchema,
+  }),
+  escrowTimelineController.getByEscrowId.bind(escrowTimelineController),
+);
+
 router.get('/:escrowId/verification', escrowController.getVerification.bind(escrowController));
 router.post('/sync', escrowController.sync.bind(escrowController));
 router.post('/release', escrowController.release.bind(escrowController));
