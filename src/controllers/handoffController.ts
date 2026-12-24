@@ -1,9 +1,12 @@
 import { Request, Response, NextFunction } from 'express';
 import { StatusCodes } from 'http-status-codes';
-import type { IUser } from '../interfaces/IUser';
-import logger from '../config/logger';
-import { deliveryProofService } from '../services/deliveryProofService';
-import handoffTokenService, { HandoffScanContext } from '../services/handoffTokenService';
+import Delivery, { DeliveryStatus } from '../models/Delivery';
+import auditService from '../services/auditService';
+import { hashQrToken } from '../utils/qrToken';
+import { verifyHandoffScan } from '../services/handoffVerificationService';
+import AppError from '../utils/AppError';
+import { sendError, sendSuccess } from '../utils/responseWrapper';
+import { sendSuccess } from '../utils/responseWrapper';
 import handoffService from '../services/handoffService';
 import AppError from '../utils/AppError';
 import { sendSuccess } from '../utils/responseWrapper';
@@ -49,9 +52,68 @@ export async function verifyHandoffQr(
   const actorId = user?.id ?? user?.userId ?? (user?._id ? String(user._id) : undefined);
 
   try {
-    const token = typeof req.body?.token === 'string' ? req.body.token : '';
-    const result = await handoffTokenService.verifyToken({
-      deliveryId: req.params.id,
+    // Token validity plus the on-chain delivery state of the token's contract.
+    const verification = await verifyHandoffScan({ token, deliveryId });
+
+    if (verification.outcome !== 'verified') {
+      outcome = verification.reason === 'token_expired' ? 'expired' : 'invalid';
+      await auditService.recordHandoffScan({
+        deliveryId,
+        token: hashQrToken(token),
+        outcome,
+        device,
+        ip,
+      });
+      await auditService.flushHandoffScans();
+      const status =
+        verification.outcome === 'mismatch' ? StatusCodes.CONFLICT : StatusCodes.BAD_REQUEST;
+      sendError(
+        res,
+        verification.reason ?? 'Handoff verification failed',
+        status,
+        `Handoff ${verification.outcome}`,
+      );
+      return;
+    }
+
+    const delivery = await Delivery.findOneAndUpdate(
+      {
+        _id: deliveryId,
+        status: DeliveryStatus.IN_PROGRESS,
+        handoffTokenHash: hashQrToken(token),
+        handoffTokenExpiresAt: { $gt: new Date() },
+        handoffTokenUsedAt: { $exists: false },
+      },
+      { $set: { handoffTokenUsedAt: new Date() } },
+      { new: true },
+    ).lean();
+
+    if (!delivery) {
+      outcome = 'reused';
+      await auditService.recordHandoffScan({ deliveryId, token: hashQrToken(token), outcome, device, ip });
+      await auditService.flushHandoffScans();
+      throw new AppError('QR token is expired or already used', StatusCodes.CONFLICT);
+    }
+
+    await auditService.recordHandoffScan({ deliveryId, token: hashQrToken(token), outcome: 'verified', device, ip });
+    await auditService.flushHandoffScans();
+    sendSuccess(
+      res,
+      {
+        verified: true,
+        deliveryId,
+        outcome: verification.outcome,
+        tokenVersion: verification.tokenVersion,
+        contractAddress: verification.contractAddress ?? null,
+        network: verification.network ?? null,
+        contractChecked: verification.contractChecked,
+        note: verification.reason ?? null,
+      },
+      'Handoff verified',
+      StatusCodes.OK,
+    );
+    const result = await handoffService.verifyHandoff({
+      deliveryId,
       token,
       context: scanContext(req),
     });
