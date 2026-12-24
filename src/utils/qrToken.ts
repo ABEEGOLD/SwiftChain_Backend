@@ -1,6 +1,5 @@
 import crypto from 'crypto';
 import {
-  generateV1QrToken,
   getQrTokenSecret,
   getQrTokenTtlSeconds,
   hashQrToken,
@@ -61,7 +60,81 @@ export function issueQrToken(
   };
 }
 
-export const generateQrToken = generateV1QrToken;
+function sign(version: 1 | 2, deliveryId: string, expiresAt: number, nonce: string): string {
+  const payload =
+    version === 2
+      ? `v2:${deliveryId}:${expiresAt}:${nonce}`
+      : `${deliveryId}:${expiresAt}:${nonce}`;
+  return crypto.createHmac('sha256', getQrTokenSecret()).update(payload).digest('hex');
+}
+
+export function generateQrToken(
+  deliveryId: string,
+  now = Date.now(),
+  nonce = crypto.randomUUID(),
+): string {
+  const expiresAt = now + getQrTokenTtlSeconds() * 1000;
+  const version = 2 as const;
+  const signature = sign(version, deliveryId, expiresAt, nonce);
+  return Buffer.from(JSON.stringify({ deliveryId, expiresAt, nonce, signature, version })).toString(
+    'base64url',
+  );
+}
+
+function mapVersionedError(error: unknown): QrTokenError {
+  if (error instanceof QrTokenValidationError) {
+    switch (error.code) {
+      case 'expired':
+        return new QrTokenError('expired', error.message);
+      case 'forged':
+        return new QrTokenError('invalid_signature', error.message);
+      case 'unsupported_version':
+        return new QrTokenError('unsupported_version', error.message);
+      case 'v1_disabled':
+        return new QrTokenError('v1_disabled', error.message);
+      case 'malformed':
+      default:
+        return new QrTokenError('invalid_format', error.message);
+    }
+  }
+  return new QrTokenError(
+    'invalid_format',
+    error instanceof Error ? error.message : 'Invalid QR token format',
+  );
+}
+
+export function verifyQrToken(
+  token: string,
+  options: VerifyQrTokenOptions = {},
+): { deliveryId: string; expiresAt: number; nonce: string; version: 1 | 2 } {
+  // Upstream contract-linked v2 tokens are `<payload>.<signature>`; JSON
+  // tokens (v1 and this module's v2) never contain a dot.
+  if (typeof token === 'string' && token.includes('.')) {
+    let verified;
+    try {
+      verified = verifyVersionedQrToken(token);
+    } catch (error) {
+      throw mapVersionedError(error);
+    }
+    const nonce = verified.nonce ?? '';
+    if (
+      options.isRevoked?.({
+        deliveryId: verified.deliveryId,
+        nonce,
+        tokenHash: hashQrToken(token),
+      })
+    ) {
+      throw new QrTokenError('revoked', 'QR token has been revoked');
+    }
+    const now = options.now ?? Date.now();
+    if (now >= verified.expiresAt) throw new QrTokenError('expired', 'QR token has expired');
+    return {
+      deliveryId: verified.deliveryId,
+      expiresAt: verified.expiresAt,
+      nonce,
+      version: verified.version,
+    };
+  }
 
 export function verifyQrToken(token: string, now = Date.now()): VerifiedQrToken {
   return verifyVersionedQrToken(token, now);

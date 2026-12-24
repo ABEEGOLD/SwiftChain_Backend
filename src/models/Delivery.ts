@@ -62,6 +62,8 @@ export interface IDelivery extends Document {
   /** Reason recorded for the most recent handoff QR (re)issuance (#380). */
   handoffTokenLastRegenerationReason?: string;
   handoffTokenUsedAt?: Date;
+  /** Backend-orchestrated on-chain completion state (issue #373). */
+  onChainCompletion?: IOnChainCompletion;
   isDeleted?: boolean;
   deletedAt?: Date | null;
   deletedBy?: string;
@@ -69,6 +71,25 @@ export interface IDelivery extends Document {
   updatedAt: Date;
   softDelete(userId?: string): Promise<this>;
   restore(): Promise<this>;
+}
+
+/**
+ * State of the backend-orchestrated on-chain completion submission (#373).
+ *
+ * `pending` is an atomic claim: exactly one submitter may hold it, which is
+ * what makes a replayed handoff verification unable to double-submit.
+ * `dlq` means submission failed unrecoverably (or ambiguously) and was
+ * escalated; the delivery stays `in_progress` until a retry succeeds.
+ */
+export interface IOnChainCompletion {
+  status: 'pending' | 'completed' | 'dlq';
+  transactionHash?: string;
+  ledger?: number;
+  attempts?: number;
+  claimedAt?: Date;
+  completedAt?: Date;
+  lastError?: string;
+  dlqEntryId?: string;
 }
 
 export enum DeliveryStatus {
@@ -227,6 +248,22 @@ const DeliverySchema = new Schema<IDelivery>(
     handoffTokenRegenerationCount: { type: Number, default: 0, select: false },
     handoffTokenLastRegenerationReason: { type: String, select: false },
     handoffTokenUsedAt: { type: Date, select: false },
+    onChainCompletion: {
+      type: new Schema<IOnChainCompletion>(
+        {
+          status: { type: String, enum: ['pending', 'completed', 'dlq'], required: true },
+          transactionHash: { type: String, trim: true },
+          ledger: { type: Number },
+          attempts: { type: Number },
+          claimedAt: { type: Date },
+          completedAt: { type: Date },
+          lastError: { type: String },
+          dlqEntryId: { type: String },
+        },
+        { _id: false },
+      ),
+      default: undefined,
+    },
     isDeleted: { type: Boolean, default: false },
     deletedAt: { type: Date, default: null },
     deletedBy: { type: String },

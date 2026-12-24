@@ -329,8 +329,53 @@ function verifyV1Token(token: string, now: number): VerifiedQrToken {
 }
 
 /**
- * Verify a versioned handoff QR token, routing v2 (`<payload>.<sig>`) and
- * legacy v1 HMAC tokens through their respective validation paths.
+ * Verify the JSON v2 encoding issued by src/utils/qrToken.generateQrToken
+ * (#378): base64url({ deliveryId, expiresAt, nonce, signature, version: 2 })
+ * with signature = HMAC over `v2:${deliveryId}:${expiresAt}:${nonce}`.
+ * Tokens generated for deliveries use this encoding, so handoff verification
+ * must accept it alongside the contract-linked v2 encoding above.
+ */
+function verifyJsonV2Token(decoded: Record<string, unknown>): VerifiedQrToken {
+  if (
+    typeof decoded.deliveryId !== 'string' ||
+    !decoded.deliveryId ||
+    typeof decoded.expiresAt !== 'number' ||
+    !Number.isFinite(decoded.expiresAt) ||
+    typeof decoded.nonce !== 'string' ||
+    !decoded.nonce ||
+    typeof decoded.signature !== 'string'
+  ) {
+    throw new QrTokenValidationError('Invalid QR token format', 'malformed');
+  }
+
+  const payload = `v2:${decoded.deliveryId}:${decoded.expiresAt}:${decoded.nonce}`;
+  const expected = crypto.createHmac('sha256', getQrTokenSecret()).update(payload).digest('hex');
+  const actualBuffer = Buffer.from(decoded.signature, 'hex');
+  const expectedBuffer = Buffer.from(expected, 'hex');
+  if (
+    actualBuffer.length !== expectedBuffer.length ||
+    !crypto.timingSafeEqual(actualBuffer, expectedBuffer)
+  ) {
+    throw new QrTokenValidationError('Invalid QR token signature', 'forged');
+  }
+
+  if (Date.now() >= decoded.expiresAt) {
+    throw new QrTokenValidationError('QR token has expired', 'expired');
+  }
+
+  return {
+    deliveryId: decoded.deliveryId,
+    expiresAt: decoded.expiresAt,
+    version: 2,
+    legacy: false,
+    nonce: decoded.nonce,
+  };
+}
+
+/**
+ * Verify a versioned handoff QR token, routing contract-linked v2
+ * (`<payload>.<sig>`), JSON v2 (`version: 2`, #378) and legacy v1 HMAC
+ * tokens through their respective validation paths.
  */
 export function verifyQrToken(token: string, now = Date.now()): VerifiedQrToken {
   if (typeof token !== 'string' || !token.trim()) {
