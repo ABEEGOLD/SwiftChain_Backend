@@ -15,6 +15,7 @@ import {
   SocketData,
   TypedSocket,
   DeliveryStatusUpdatedPayload,
+  EscrowLifecycleSocketPayload,
   HandoffEventPayload,
   ChatMessagePayload,
   TypingPayload,
@@ -34,6 +35,10 @@ import {
 import { ContractEventFrame, ContractEventUpdatedFrame } from './eventContracts';
 import { eventFeedService } from '../services/eventFeedService';
 import jwt from 'jsonwebtoken';
+
+const NOTIFICATION_ROOM_PREFIX = 'notifications:';
+
+export const notificationRoom = (userId: string): string => `${NOTIFICATION_ROOM_PREFIX}${userId}`;
 
 /**
  * The live server instance, captured by {@link initializeSocketServer} and
@@ -91,6 +96,11 @@ export function initializeSocketServer(httpServer: HttpServer): TypedServer {
     socket.data.connectedAt = Date.now();
     if (userId) socket.data.userId = userId;
     if (tokenExp) (socket.data as any).tokenExp = tokenExp;
+    if (userId) {
+      const room = notificationRoom(userId);
+      socket.join(room);
+      socketService.trackRoomJoin(socket.id, room);
+    }
 
     // Register the connection in the service layer with token expiration
     socketService.registerConnection(socket, userId, tokenExp);
@@ -136,6 +146,13 @@ export function initializeSocketServer(httpServer: HttpServer): TypedServer {
     // ── room join tracking ───────────────────────────────────────────────────
     socket.on('join_room', async (room: string) => {
       if (typeof room !== 'string' || room.trim() === '') return;
+      if (room.startsWith(NOTIFICATION_ROOM_PREFIX)) {
+        socket.emit('chat_error', {
+          event: 'join_room',
+          message: 'Notification rooms are joined automatically for the authenticated user',
+        });
+        return;
+      }
 
       if (room === ADMIN_EVENTS_ROOM) {
         try {
@@ -287,6 +304,7 @@ export function initializeSocketServer(httpServer: HttpServer): TypedServer {
 
     // ── room leave tracking ──────────────────────────────────────────────────
     socket.on('leave_room', (room: string) => {
+      if (room.startsWith(NOTIFICATION_ROOM_PREFIX)) return;
       socket.leave(room);
       socketService.trackRoomLeave(socket.id, room);
       logger.info(`[Socket] id=${socket.id} left room="${room}"`);
@@ -352,6 +370,29 @@ export function emitDeliveryStatusUpdated(
     return;
   }
   liveServer.to(`delivery:${deliveryId}`).emit('delivery_status_updated', payload);
+}
+
+/** Broadcast a confirmed escrow transition only to its delivery and participants. */
+export function emitEscrowLifecycle(
+  deliveryId: string,
+  participantIds: readonly string[],
+  payload: EscrowLifecycleSocketPayload,
+): void {
+  if (!liveServer) {
+    logger.warn(
+      `[Socket] ${
+        payload.status === 'locked' ? 'escrow_locked' : 'escrow_released'
+      } dropped for delivery=${deliveryId} — Socket.IO server not initialised`,
+    );
+    return;
+  }
+
+  const event = payload.status === 'locked' ? 'escrow_locked' : 'escrow_released';
+  liveServer.to(deliveryRoom(deliveryId)).emit(event, payload);
+  const rooms = new Set(participantIds.filter((userId) => userId.length > 0).map(notificationRoom));
+  for (const room of rooms) {
+    liveServer.to(room).emit(event, payload);
+  }
 }
 
 /** Broadcast a successful or failed handoff verification to the delivery room. */

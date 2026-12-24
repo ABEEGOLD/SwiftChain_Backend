@@ -274,27 +274,39 @@ export const schemas: SchemaMap = {
       sizeBytes: { type: 'integer', example: 204800 },
       uploadedBy: { type: 'string', example: '6512f1a2b3c4d5e6f7890abc' },
       uploadedAt: { type: 'string', format: 'date-time' },
-      contentHash: {
+      contentHash: { type: 'string', example: 'a3f1...' },
+    },
+  },
+  HandoffStatus: {
+    type: 'object',
+    properties: {
+      deliveryId: { type: 'string', example: '6512f1a2b3c4d5e6f7890abc' },
+      state: {
         type: 'string',
-        description: 'SHA-256 hex digest of the proof photo bytes',
+        enum: ['issued', 'verified', 'expired', 'reused'],
+        example: 'issued',
       },
-      signedPayload: {
+      timestamps: {
         type: 'object',
-        description:
-          'Canonical swiftchain.pod.v1 payload (delivery, driver, photo hash, ' +
-          'location, timestamp) signed with the attestation key',
         properties: {
-          payload: { type: 'object' },
-          canonicalPayload: { type: 'string' },
-          signature: { type: 'string' },
-          algorithm: { type: 'string', enum: ['ed25519', 'hmac-sha256'] },
-          publicKey: {
-            type: 'string',
-            description: 'Stellar public key (G...) for Ed25519 verification',
-          },
-          signedAt: { type: 'string', format: 'date-time' },
+          issuedAt: { type: 'string', format: 'date-time', nullable: true },
+          expiresAt: { type: 'string', format: 'date-time', nullable: true },
+          verifiedAt: { type: 'string', format: 'date-time', nullable: true },
+          lastAttemptAt: { type: 'string', format: 'date-time', nullable: true },
         },
       },
+      actorId: { type: 'string', nullable: true },
+      onChainProof: {
+        type: 'object',
+        nullable: true,
+        properties: {
+          contractId: { type: 'string', nullable: true },
+          ledgerSequence: { type: 'integer', nullable: true },
+          transactionHash: { type: 'string', nullable: true },
+          confirmationCount: { type: 'integer', example: 1 },
+        },
+      },
+      reason: { type: 'string', nullable: true },
     },
   },
   BulkDeliveryRowError: {

@@ -174,7 +174,11 @@ export const paths: swaggerJSDoc.Paths = {
             schema: {
               type: 'object',
               required: ['file'],
-              properties: { file: { type: 'string', format: 'binary' } },
+              properties: {
+                file: { type: 'string', format: 'binary' },
+                latitude: { type: 'number' },
+                longitude: { type: 'number' },
+              },
             },
           },
         },
@@ -188,7 +192,13 @@ export const paths: swaggerJSDoc.Paths = {
                 type: 'object',
                 properties: {
                   success: { type: 'boolean', example: true },
-                  data: { $ref: '#/components/schemas/ProofOfDelivery' },
+                  data: {
+                    type: 'object',
+                    properties: {
+                      delivery: { $ref: '#/components/schemas/Delivery' },
+                    },
+                  },
+                  message: { type: 'string' },
                 },
               },
             },
@@ -198,6 +208,9 @@ export const paths: swaggerJSDoc.Paths = {
         401: { $ref: '#/components/responses/Unauthorized' },
         403: { $ref: '#/components/responses/Forbidden' },
         404: { $ref: '#/components/responses/NotFound' },
+        409: { description: 'Delivery is not eligible for proof upload' },
+        413: { description: 'Uploaded file exceeds the configured size limit' },
+        415: { description: 'Unsupported file type' },
       },
     },
     get: {
@@ -214,14 +227,262 @@ export const paths: swaggerJSDoc.Paths = {
                 type: 'object',
                 properties: {
                   success: { type: 'boolean', example: true },
-                  data: { $ref: '#/components/schemas/ProofOfDelivery' },
+                  data: {
+                    type: 'object',
+                    properties: {
+                      proofOfDelivery: {
+                        oneOf: [{ $ref: '#/components/schemas/ProofOfDelivery' }, { type: 'null' }],
+                      },
+                    },
+                  },
+                  message: { type: 'string' },
                 },
               },
             },
           },
         },
+        400: { $ref: '#/components/responses/ValidationError' },
         401: { $ref: '#/components/responses/Unauthorized' },
         404: { $ref: '#/components/responses/NotFound' },
+      },
+    },
+  },
+  '/v1/deliveries/{id}/handoff/verify': {
+    post: {
+      tags: ['Deliveries'],
+      summary: 'Verify a delivery handoff QR token',
+      description:
+        'Verifies a scanned QR handoff token for an in-progress delivery. On success the handoff is marked as used and downstream notifications/webhooks are emitted.',
+      security: bearer,
+      parameters: [
+        {
+          in: 'path',
+          name: 'id',
+          required: true,
+          schema: { type: 'string' },
+          description: 'Delivery ObjectId',
+        },
+      ],
+      requestBody: {
+        required: true,
+        content: {
+          'application/json': {
+            schema: {
+              type: 'object',
+              required: ['token'],
+              properties: {
+                token: {
+                  type: 'string',
+                  description: 'QR token scanned by the recipient/driver device',
+                  example: 'eyJ2IjoyLCJkIjoiNjUxMmYxYTJiM2M0ZDVlNmY3ODkwYWJjIn0.signature',
+                },
+              },
+            },
+          },
+        },
+      },
+      responses: {
+        200: {
+          description: 'Handoff verified',
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                properties: {
+                  success: { type: 'boolean', example: true },
+                  message: { type: 'string', example: 'Handoff verified' },
+                  data: {
+                    type: 'object',
+                    properties: {
+                      verified: { type: 'boolean', example: true },
+                      deliveryId: { type: 'string' },
+                      expiresAt: { type: 'string', format: 'date-time' },
+                      proofReference: { type: 'string' },
+                      verificationReference: { type: 'string' },
+                      tokenVersion: { type: 'integer', enum: [1, 2], example: 2 },
+                      legacy: { type: 'boolean', example: false },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+        400: { $ref: '#/components/responses/ValidationError' },
+        401: { $ref: '#/components/responses/Unauthorized' },
+        404: { $ref: '#/components/responses/NotFound' },
+        409: { description: 'Token is expired, reused, or delivery is not eligible' },
+      },
+    },
+  },
+  '/v1/deliveries/proof/share/{shareId}': {
+    get: {
+      tags: ['Deliveries'],
+      summary: 'View a shared proof-of-delivery link',
+      description:
+        'Public, signed endpoint that renders a verified proof-of-delivery page for a previously issued share link. Requires signature query parameters produced by the share-link API.',
+      parameters: [
+        { in: 'path', name: 'shareId', required: true, schema: { type: 'string' } },
+        {
+          in: 'query',
+          name: 'deliveryId',
+          required: true,
+          schema: { type: 'string' },
+          description: 'Delivery ObjectId bound to the share link',
+        },
+        {
+          in: 'query',
+          name: 'expires',
+          required: true,
+          schema: { type: 'string' },
+          description: 'Unix timestamp (seconds) when the link expires',
+        },
+        {
+          in: 'query',
+          name: 'signature',
+          required: true,
+          schema: { type: 'string' },
+          description: 'HMAC signature for the share link',
+        },
+      ],
+      responses: {
+        200: {
+          description: 'HTML page containing the verified proof image and signed metadata',
+          content: { 'text/html': { schema: { type: 'string' } } },
+        },
+        404: { $ref: '#/components/responses/NotFound' },
+        410: { description: 'Proof share link is expired or revoked' },
+      },
+    },
+  },
+  '/v1/deliveries/{id}/proof/share': {
+    post: {
+      tags: ['Deliveries'],
+      summary: 'Create a signed proof-of-delivery share link',
+      description:
+        'Issues a time-limited signed URL for sharing a verified proof-of-delivery record. Only delivery participants or admins may create a share link.',
+      security: bearer,
+      parameters: [{ in: 'path', name: 'id', required: true, schema: { type: 'string' } }],
+      responses: {
+        201: {
+          description: 'Proof share link created',
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                properties: {
+                  success: { type: 'boolean', example: true },
+                  message: { type: 'string', example: 'Proof share link created successfully.' },
+                  data: {
+                    type: 'object',
+                    properties: {
+                      url: { type: 'string', format: 'uri' },
+                      expiresAt: { type: 'string', format: 'date-time' },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+        400: { $ref: '#/components/responses/ValidationError' },
+        401: { $ref: '#/components/responses/Unauthorized' },
+        403: { $ref: '#/components/responses/Forbidden' },
+        404: { $ref: '#/components/responses/NotFound' },
+        409: { description: 'A verified proof of delivery is required before sharing' },
+        429: { description: 'Share-link quota reached for this delivery' },
+      },
+    },
+  },
+  '/v1/deliveries/{id}/proof/share/{shareId}': {
+    delete: {
+      tags: ['Deliveries'],
+      summary: 'Revoke a proof-of-delivery share link',
+      description:
+        'Revokes a previously issued proof share link so it can no longer be viewed. Only delivery participants or admins may revoke a share link.',
+      security: bearer,
+      parameters: [
+        { in: 'path', name: 'id', required: true, schema: { type: 'string' } },
+        { in: 'path', name: 'shareId', required: true, schema: { type: 'string' } },
+      ],
+      responses: {
+        200: {
+          description: 'Proof share link revoked',
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                properties: {
+                  success: { type: 'boolean', example: true },
+                  message: { type: 'string', example: 'Proof share link revoked successfully.' },
+                  data: {
+                    type: 'object',
+                    properties: { revoked: { type: 'boolean', example: true } },
+                  },
+                },
+              },
+            },
+          },
+        },
+        400: { $ref: '#/components/responses/ValidationError' },
+        401: { $ref: '#/components/responses/Unauthorized' },
+        403: { $ref: '#/components/responses/Forbidden' },
+        404: { $ref: '#/components/responses/NotFound' },
+      },
+    },
+  },
+  '/v1/handoff/deliveries/{id}/status': {
+    get: {
+      tags: ['Deliveries'],
+      summary: 'Get handoff verification status for a delivery',
+      description:
+        'Returns the lifecycle state of the delivery handoff token (issued, verified, expired, or reused) and any on-chain proof context available. Access is limited to delivery participants or admins.',
+      security: bearer,
+      parameters: [
+        {
+          in: 'path',
+          name: 'id',
+          required: true,
+          schema: { type: 'string' },
+          description: 'Delivery ObjectId',
+        },
+      ],
+      responses: {
+        200: {
+          description: 'Handoff status retrieved',
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                properties: {
+                  success: { type: 'boolean', example: true },
+                  message: { type: 'string', example: 'Handoff status retrieved' },
+                  data: { $ref: '#/components/schemas/HandoffStatus' },
+                },
+              },
+            },
+          },
+        },
+        400: { $ref: '#/components/responses/ValidationError' },
+        401: { $ref: '#/components/responses/Unauthorized' },
+        403: { $ref: '#/components/responses/Forbidden' },
+        404: { $ref: '#/components/responses/NotFound' },
+        409: {
+          description: 'Handoff is in an unverified or lapsed state',
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                properties: {
+                  success: { type: 'boolean', example: false },
+                  data: { $ref: '#/components/schemas/HandoffStatus' },
+                  error: { type: 'string' },
+                  message: { type: 'string' },
+                },
+              },
+            },
+          },
+        },
       },
     },
   },

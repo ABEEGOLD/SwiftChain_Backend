@@ -23,6 +23,8 @@ export interface IWebhookDeliveryAttempt extends Document {
   merchantId: Types.ObjectId;
   event: WebhookEvent;
   delivery: Types.ObjectId;
+  /** Stable lifecycle-event key; prevents GET/indexer replay from redelivering an event. */
+  idempotencyKey?: string;
   payload: Record<string, unknown>;
   status: WebhookDeliveryStatus;
   attempts: number;
@@ -49,6 +51,7 @@ const WebhookDeliveryAttemptSchema = new Schema<IWebhookDeliveryAttempt>(
     merchantId: { type: Schema.Types.ObjectId, ref: 'User', required: true },
     event: { type: String, enum: Object.values(WebhookEvent), required: true },
     delivery: { type: Schema.Types.ObjectId, ref: 'Delivery', required: true, index: true },
+    idempotencyKey: { type: String, trim: true },
     payload: { type: Schema.Types.Mixed, required: true },
     status: {
       type: String,
@@ -68,6 +71,7 @@ const WebhookDeliveryAttemptSchema = new Schema<IWebhookDeliveryAttempt>(
 
 // Retry sweep: due, retryable attempts ordered for a bounded batch scan.
 WebhookDeliveryAttemptSchema.index({ status: 1, nextRetryAt: 1 });
+WebhookDeliveryAttemptSchema.index({ idempotencyKey: 1 }, { unique: true, sparse: true });
 
 export const WebhookDeliveryAttempt = mongoose.model<
   IWebhookDeliveryAttempt,
