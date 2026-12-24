@@ -277,6 +277,14 @@ interface EnvConfig {
   POD_SHARE_TTL_SECONDS: number;
   POD_SHARE_MAX_LINKS_PER_DELIVERY: number;
 
+  // ── Escrow proof export ────────────────────────────────────────────────────
+  /** HMAC secret signing escrow proof attestations. Min 16 chars. */
+  ESCROW_PROOF_ATTESTATION_SECRET: string;
+  /** Max proof exports per actor per window. Default: 20 */
+  ESCROW_PROOF_EXPORT_RATE_LIMIT_MAX: number;
+  /** Proof-export rate-limit window (ms). Default: 900000 */
+  ESCROW_PROOF_EXPORT_RATE_LIMIT_WINDOW_MS: number;
+
   // ── Admin dashboard ──────────────────────────────────────────────────────
   /** TTL (s) of the Redis cache for aggregated admin dashboard metrics. Default: 60 */
   ADMIN_DASHBOARD_CACHE_TTL_SECONDS: number;
@@ -566,6 +574,15 @@ const envSchema = z.object({
   POD_ATTESTATION_SECRET: z.string().trim().min(16).default('change_me_in_prod_change_me'),
   POD_SHARE_TTL_SECONDS: numeric(z.coerce.number().int().min(60).max(86400).default(3600)),
   POD_SHARE_MAX_LINKS_PER_DELIVERY: numeric(z.coerce.number().int().min(1).max(100).default(5)),
+
+  // ── Escrow proof export ────────────────────────────────────────────────────
+  ESCROW_PROOF_ATTESTATION_SECRET: z.string().trim().min(16).default('change_me_in_prod_change_me'),
+  ESCROW_PROOF_EXPORT_RATE_LIMIT_MAX: numeric(
+    z.coerce.number().int().min(1).max(10000).default(20),
+  ),
+  ESCROW_PROOF_EXPORT_RATE_LIMIT_WINDOW_MS: numeric(
+    z.coerce.number().int().min(1000).max(86400000).default(900000),
+  ),
 
   // ── Admin dashboard ──────────────────────────────────────────────────────
   /** TTL (s) of the Redis cache for aggregated admin dashboard metrics. Default: 60 */

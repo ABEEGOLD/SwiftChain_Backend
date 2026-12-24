@@ -13,7 +13,11 @@ import { UserRole } from '../interfaces/IUser';
 import { estimateFeeSchema } from '../validators/pricingValidator';
 import { pricingController } from '../controllers/pricingController';
 import { buildQueryOptions } from '../middlewares/queryMiddleware';
-import { verifyHandoffQr } from '../controllers/handoffController';
+import {
+  verifyHandoffQr,
+  confirmDriverHandoff,
+  getDriverHandoffConfirmation,
+} from '../controllers/handoffController';
 
 /** Shared query contract for the delivery list endpoints (docs/query-contract.md). */
 const deliveryListQuery = buildQueryOptions({
@@ -406,5 +410,18 @@ router.get(
 );
 
 router.post('/:id/handoff/verify', authenticate, verifyHandoffQr);
+
+/**
+ * Driver handoff confirmation (issue #379): the assigned driver captures
+ * the validated handoff location + timestamp; participants read it back
+ * with the completion payload/attestation hash it is bound into.
+ */
+router.post(
+  '/:id/handoff/confirm',
+  authenticate,
+  requireRole(UserRole.DRIVER),
+  confirmDriverHandoff,
+);
+router.get('/:id/handoff/confirmation', authenticate, getDriverHandoffConfirmation);
 
 export default router;
