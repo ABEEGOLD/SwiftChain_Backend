@@ -1,6 +1,8 @@
 import { Socket } from 'socket.io';
 import type { EscrowVerificationProof } from '../interfaces/escrowVerification';
 import type { ContractEventFrame, ContractEventUpdatedFrame } from './eventContracts';
+import type { TopicSubscribePayload, TopicSubscriptionAck } from './topicSubscriptions';
+import type { IssuedFeedCursor, ReplayFromCursorResult } from '../services/eventFeedService';
 
 /**
  * Payload broadcast to a delivery room when the escrow indexer confirms a
@@ -251,6 +253,20 @@ export interface ServerToClientEvents {
   contract_event: (payload: ContractEventFrame) => void;
   /** Confirmation-count / verdict update for a previously emitted contract event. */
   contract_event_updated: (payload: ContractEventUpdatedFrame) => void;
+  /** Acknowledgement for topic `subscribe` requests. */
+  subscribe_ack: (payload: TopicSubscriptionAck) => void;
+  /** Acknowledgement for topic `unsubscribe` requests. */
+  unsubscribe_ack: (payload: TopicSubscriptionAck) => void;
+  /** Current opaque event-feed cursor issued to this connection. */
+  feed_cursor: (payload: IssuedFeedCursor) => void;
+  /** Emitted after cursor-based replay finishes on reconnection/resume. */
+  feed_replay_complete: (payload: {
+    replayedCount: number;
+    nextCursor: string | null;
+    hasMore: boolean;
+  }) => void;
+  /** Error emitted when cursor validation or feed resume fails. */
+  feed_error: (payload: { code: string; message: string }) => void;
   /** A chat message broadcast to a delivery room. */
   message: (payload: ChatMessageBroadcast) => void;
   /** A participant started/stopped typing in a delivery room. */
@@ -323,6 +339,15 @@ export interface ClientToServerEvents {
   typing: (payload: TypingPayload) => void;
   /** Read receipt for messages in a joined delivery room. */
   read_receipt: (payload: ReadReceiptPayload) => void;
+  /** Subscribe to specific on-chain event topics (eventType + optional contractId). */
+  subscribe: (payload: TopicSubscribePayload, ack?: (res: TopicSubscriptionAck) => void) => void;
+  /** Unsubscribe from specific on-chain event topics. */
+  unsubscribe: (payload: TopicSubscribePayload, ack?: (res: TopicSubscriptionAck) => void) => void;
+  /** Resume event feed from an opaque cursor with bounded pagination. */
+  'feed:resume': (
+    payload: { cursor: string; limit?: number },
+    ack?: (res: ReplayFromCursorResult) => void,
+  ) => void;
 }
 
 /**
