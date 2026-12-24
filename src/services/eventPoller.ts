@@ -28,6 +28,7 @@ import { stellarConfig } from '../config/stellar';
 import { escrowIndexerConfig } from '../config/escrow';
 import env from '../config/env';
 import logger from '../config/logger';
+import prometheusMetricsService from './prometheusMetricsService';
 import { entityIdFromEvent, indexerLog } from '../utils/indexerLog';
 import { nextEventLogRetryAt } from '../utils/eventLogBackoff';
 import { computeEventHashFromRpcEvent } from '../utils/eventHash';

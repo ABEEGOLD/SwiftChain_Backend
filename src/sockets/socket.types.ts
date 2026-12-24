@@ -1,4 +1,5 @@
 import { Socket } from 'socket.io';
+import type { EscrowVerificationProof } from '../interfaces/escrowVerification';
 import type { ContractEventFrame, ContractEventUpdatedFrame } from './eventContracts';
 
 /**
@@ -18,6 +19,15 @@ export interface DeliveryStatusUpdatedPayload {
   seq?: number;
   /** ISO timestamp the milestone occurred. */
   occurredAt?: string;
+}
+
+/** Proof broadcast only to the delivery room and its participant notification rooms. */
+export interface EscrowLifecycleSocketPayload {
+  deliveryId: string;
+  escrowId: string;
+  status: 'locked' | 'released';
+  proof: EscrowVerificationProof;
+  stale: boolean;
 }
 
 export interface HandoffEventPayload {
@@ -232,6 +242,10 @@ export interface ServerToClientEvents {
   auth_refresh_ack: (payload: AuthRefreshAckPayload) => void;
   /** Push a chain-confirmed delivery status change to a delivery room. */
   delivery_status_updated: (payload: DeliveryStatusUpdatedPayload) => void;
+  /** Push an indexer-confirmed escrow lock to delivery participants. */
+  escrow_locked: (payload: EscrowLifecycleSocketPayload) => void;
+  /** Push an indexer-confirmed escrow release to delivery participants. */
+  escrow_released: (payload: EscrowLifecycleSocketPayload) => void;
   handoff_event: (payload: HandoffEventPayload) => void;
   /** Live decoded Soroban contract event with proof and confirmation metadata. */
   contract_event: (payload: ContractEventFrame) => void;

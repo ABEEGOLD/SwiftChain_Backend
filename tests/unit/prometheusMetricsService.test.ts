@@ -5,15 +5,9 @@ jest.mock('mongoose', () => ({
   },
 }));
 
-// prometheusMetricsService imports the AuditLog model, whose schema needs
-// mongoose.Schema/Types that the mongoose mock above does not provide.
 jest.mock('../../src/models/AuditLog', () => ({
   __esModule: true,
-  default: {
-    find: jest.fn(() => ({
-      select: jest.fn(() => ({ lean: jest.fn().mockResolvedValue([]) })),
-    })),
-  },
+  default: { find: jest.fn().mockResolvedValue([]) },
 }));
 
 jest.mock('../../src/config/redis', () => ({
