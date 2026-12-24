@@ -9,6 +9,7 @@ import { UserRole } from '../interfaces/IUser';
 import { buildQueryOptions } from '../middlewares/queryMiddleware';
 import { QueryFeatureConfig } from '../types/query';
 import { searchAdminDrivers } from '../controllers/adminDriverSearchController';
+import { getAdminProofMetrics } from '../controllers/metricsController';
 
 const router = Router();
 
@@ -105,6 +106,33 @@ router.use(requireRole(UserRole.ADMIN));
  *         description: Admin role required.
  */
 router.get('/drivers', buildQueryOptions(adminDriverQueryConfig), searchAdminDrivers);
+
+/**
+ * @openapi
+ * /v1/admin/proof-metrics:
+ *   get:
+ *     tags: [Admin]
+ *     summary: Retrieve handoff proof-verification health metrics
+ *     description: >
+ *       Admin-only. Summarizes handoff verification success rates, failure reasons,
+ *       and expiry patterns over a configurable time interval.
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: query
+ *         name: interval
+ *         schema: { type: string, enum: [1h, 24h, 7d, 30d], default: 24h }
+ *     responses:
+ *       200:
+ *         description: Proof verification metrics summary
+ *       400:
+ *         description: Invalid interval parameter
+ *       401:
+ *         description: Authentication required
+ *       403:
+ *         description: Admin role required
+ */
+router.get('/proof-metrics', getAdminProofMetrics);
 
 /**
  * @openapi

@@ -13,7 +13,7 @@ export async function listHandoffAudit(
     const limit = Number(req.query.limit ?? 20);
     const outcome =
       typeof req.query.outcome === 'string'
-        ? (req.query.outcome as 'verified' | 'invalid' | 'expired' | 'reused')
+        ? (req.query.outcome as 'verified' | 'invalid' | 'expired' | 'reused' | 'revoked')
         : undefined;
     const deliveryId = typeof req.query.deliveryId === 'string' ? req.query.deliveryId : undefined;
     const ip = typeof req.query.ip === 'string' ? req.query.ip : undefined;

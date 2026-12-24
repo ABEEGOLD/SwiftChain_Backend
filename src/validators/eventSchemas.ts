@@ -290,7 +290,8 @@ function extractSorobanEventPayload(
 
   if (eventType === 'reputation') {
     return {
-      driverAddress: decodeTopicAt(1) ?? data.driver_address ?? data.driverAddress,
+      driverAddress:
+        decodeTopicAt(1) ?? data.driver_address ?? data.driverAddress ?? data.driver_id,
       points: data.points,
       ledgerSequence: event.ledger,
     };

@@ -5,6 +5,19 @@ import { syncEscrowFundedEvents } from '../indexer/escrowHandlers';
 import { AppError } from '../utils/AppError';
 import { sendSuccess } from '../utils/responseWrapper';
 import logger from '../config/logger';
+import { escrowVerificationService } from '../services/escrowVerificationService';
+import type { EscrowVerificationRequester } from '../services/escrowVerificationService';
+
+type RequestWithUser = Request & {
+  user?: { _id?: unknown; id?: unknown; role?: unknown };
+};
+
+function getRequester(req: Request): EscrowVerificationRequester {
+  const user = (req as RequestWithUser).user;
+  const id = user?._id ?? user?.id;
+  if (!id) throw new AppError('Authentication required.', httpStatus.UNAUTHORIZED);
+  return { id: String(id), role: String(user?.role ?? '') };
+}
 
 /**
  * EscrowController handles HTTP requests for escrow records and for
@@ -17,8 +30,11 @@ import logger from '../config/logger';
 export class EscrowController {
   async getByDelivery(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
-      const escrow = await escrowService.getByDeliveryId(req.params.deliveryId);
-      sendSuccess(res, escrow, 'Escrow retrieved successfully', httpStatus.OK);
+      const verification = await escrowVerificationService.getByDeliveryId(
+        req.params.deliveryId,
+        getRequester(req),
+      );
+      sendSuccess(res, verification, 'Escrow verification retrieved successfully', httpStatus.OK);
     } catch (error) {
       next(error);
     }
@@ -26,8 +42,23 @@ export class EscrowController {
 
   async getByContract(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
-      const escrow = await escrowService.getByContractId(req.params.contractId);
-      sendSuccess(res, escrow, 'Escrow retrieved successfully', httpStatus.OK);
+      const verification = await escrowVerificationService.getByContractId(
+        req.params.contractId,
+        getRequester(req),
+      );
+      sendSuccess(res, verification, 'Escrow verification retrieved successfully', httpStatus.OK);
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async getVerification(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const verification = await escrowVerificationService.getByEscrowId(
+        req.params.escrowId,
+        getRequester(req),
+      );
+      sendSuccess(res, verification, 'Escrow verification retrieved successfully', httpStatus.OK);
     } catch (error) {
       next(error);
     }

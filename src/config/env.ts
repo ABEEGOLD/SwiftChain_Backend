@@ -162,22 +162,39 @@ interface EnvConfig {
   /** Escrow contract function invoked to refund funds. Default: refund_escrow */
   SOROBAN_ESCROW_REFUND_FUNCTION: string;
   STELLAR_BASE_FEE: number;
-  STELLAR_TRANSACTION_TIMEOUT_SECONDS: number;
+  /** Safety multiplier applied to Soroban fee estimates. Default: 2 */
   SOROBAN_FEE_SAFETY_MULTIPLIER: number;
+  /** Upper bound (stroops) for Soroban fee estimates. Default: 1000000 */
   SOROBAN_FEE_MAX_STROOPS: number;
+  /** Per-operation fee multiplier for escrow locks. Default: 3 */
   SOROBAN_FEE_ESCROW_LOCK_MULTIPLIER: number;
+  /** Per-operation fee multiplier for contract calls. Default: 2 */
   SOROBAN_FEE_CONTRACT_CALL_MULTIPLIER: number;
+  /** Per-operation fee multiplier for contract reads. Default: 1 */
   SOROBAN_FEE_CONTRACT_READ_MULTIPLIER: number;
+  /** TTL (ms) for cached Soroban contract state reads; 0 disables. Default: 5000 */
   SOROBAN_STATE_CACHE_TTL_MS: number;
+  STELLAR_TRANSACTION_TIMEOUT_SECONDS: number;
   /**
    * Secret seed (`S...`) of the account that signs admin contract deploy/init
    * transactions. Optional; those endpoints return 503 without it.
    */
   ADMIN_CONTRACT_DEPLOYER_SECRET?: string;
+  /**
+   * Secret seed (`S...`) of the backend account that signs the on-chain
+   * delivery-completion (escrow release) transaction after a verified
+   * handoff (issue #373). The account must be authorised by the escrow
+   * contract to release (contract admin). Optional at boot; without it
+   * completion submissions escalate to the DLQ and deliveries stay
+   * `in_progress` — they are never marked completed locally.
+   */
+  DELIVERY_COMPLETION_SIGNER_SECRET?: string;
 
   // ── Escrow indexer ────────────────────────────────────────────
   /** Contract id the escrow indexer watches. Blank disables indexer jobs. */
   ESCROW_CONTRACT_ID: string;
+  /** HMAC key used to sign fresh escrow verification responses. */
+  ESCROW_VERIFICATION_SIGNING_SECRET: string;
   /** Event topic the escrow indexer filters on. Default: escrow_funded */
   ESCROW_FUNDED_EVENT_TOPIC: string;
   /**
@@ -263,14 +280,35 @@ interface EnvConfig {
   ONBOARDING_MAX_PROOF_ATTEMPTS: number;
 
   // ── Handoff QR security ────────────────────────────────────────────────────
+  /** Handoff QR token lifetime in seconds (1–86400). Default: 1800 (#380) */
   QR_TOKEN_TTL_SECONDS: number;
   QR_TOKEN_SECRET: string;
+  QR_V1_ALLOWED: boolean;
 
   // ── Proof of delivery ──────────────────────────────────────────────────────
   PROOF_OF_DELIVERY_MAX_SIZE_MB: number;
+  /**
+   * HMAC secret for signing PoD payloads when no signing key is set.
+   * The built-in default is for local development only; production boot
+   * fails if it is still in place without a signing key.
+   */
   POD_ATTESTATION_SECRET: string;
+  /**
+   * Stellar secret seed (`S...`) whose Ed25519 key signs PoD payloads.
+   * Preferred over the HMAC secret: third parties verify with the public
+   * key persisted on each proof, no shared secret needed. Optional.
+   */
+  POD_ATTESTATION_SIGNING_KEY?: string;
   POD_SHARE_TTL_SECONDS: number;
   POD_SHARE_MAX_LINKS_PER_DELIVERY: number;
+
+  // ── Escrow proof export ────────────────────────────────────────────────────
+  /** HMAC secret signing escrow proof attestations. Min 16 chars. */
+  ESCROW_PROOF_ATTESTATION_SECRET: string;
+  /** Max proof exports per actor per window. Default: 20 */
+  ESCROW_PROOF_EXPORT_RATE_LIMIT_MAX: number;
+  /** Proof-export rate-limit window (ms). Default: 900000 */
+  ESCROW_PROOF_EXPORT_RATE_LIMIT_WINDOW_MS: number;
 
   // ── Admin dashboard ──────────────────────────────────────────────────────
   /** TTL (s) of the Redis cache for aggregated admin dashboard metrics. Default: 60 */
@@ -482,17 +520,19 @@ const envSchema = z.object({
   SOROBAN_ESCROW_RELEASE_FUNCTION: z.string().trim().min(1).default('release_escrow'),
   SOROBAN_ESCROW_REFUND_FUNCTION: z.string().trim().min(1).default('refund_escrow'),
   STELLAR_BASE_FEE: numeric(z.coerce.number().int().min(1).default(100)),
-  STELLAR_TRANSACTION_TIMEOUT_SECONDS: numeric(z.coerce.number().int().min(1).default(300)),
-  SOROBAN_FEE_SAFETY_MULTIPLIER: numeric(z.coerce.number().min(1).default(2)),
   SOROBAN_FEE_MAX_STROOPS: numeric(z.coerce.number().int().min(1).default(1_000_000)),
+  SOROBAN_FEE_SAFETY_MULTIPLIER: numeric(z.coerce.number().min(1).default(2)),
   SOROBAN_FEE_ESCROW_LOCK_MULTIPLIER: numeric(z.coerce.number().min(1).default(3)),
   SOROBAN_FEE_CONTRACT_CALL_MULTIPLIER: numeric(z.coerce.number().min(1).default(2)),
   SOROBAN_FEE_CONTRACT_READ_MULTIPLIER: numeric(z.coerce.number().min(1).default(1)),
-  SOROBAN_STATE_CACHE_TTL_MS: numeric(z.coerce.number().int().min(0).default(5_000)),
+  SOROBAN_STATE_CACHE_TTL_MS: numeric(z.coerce.number().int().min(0).max(300_000).default(5000)),
+  STELLAR_TRANSACTION_TIMEOUT_SECONDS: numeric(z.coerce.number().int().min(1).default(300)),
   ADMIN_CONTRACT_DEPLOYER_SECRET: z.preprocess(blankToUndefined, z.string().trim().optional()),
+  DELIVERY_COMPLETION_SIGNER_SECRET: z.preprocess(blankToUndefined, z.string().trim().optional()),
 
   // ── Escrow indexer ─────────────────────────────────────────────────────────
   ESCROW_CONTRACT_ID: z.string().trim().default(''),
+  ESCROW_VERIFICATION_SIGNING_SECRET: z.string().trim().default(''),
   ESCROW_FUNDED_EVENT_TOPIC: z.string().trim().min(1).default('escrow_funded'),
   INDEXER_POLL_INTERVAL_MS: numeric(z.coerce.number().int().min(1000).max(300000).default(10000)),
   INDEXER_POLL_JITTER_RATIO: numeric(z.coerce.number().min(0).max(0.5).default(0.2)),
@@ -547,12 +587,36 @@ const envSchema = z.object({
   // ── Handoff QR security ────────────────────────────────────────────────────
   QR_TOKEN_TTL_SECONDS: numeric(z.coerce.number().int().min(1).max(86400).default(1800)),
   QR_TOKEN_SECRET: z.string().trim().min(16).default('change_me_in_prod_change_me'),
+  QR_V1_ALLOWED: z.preprocess(
+    blankToUndefined,
+    z
+      .enum(['true', 'false'])
+      .default('true')
+      .transform((value) => value === 'true'),
+  ),
 
   // ── Proof of delivery ──────────────────────────────────────────────────────
   PROOF_OF_DELIVERY_MAX_SIZE_MB: numeric(z.coerce.number().int().min(1).default(8)),
   POD_ATTESTATION_SECRET: z.string().trim().min(16).default('change_me_in_prod_change_me'),
+  POD_ATTESTATION_SIGNING_KEY: z.preprocess(
+    blankToUndefined,
+    z
+      .string()
+      .trim()
+      .regex(/^S[A-Z2-7]{55}$/, 'must be a Stellar secret seed (S...)')
+      .optional(),
+  ),
   POD_SHARE_TTL_SECONDS: numeric(z.coerce.number().int().min(60).max(86400).default(3600)),
   POD_SHARE_MAX_LINKS_PER_DELIVERY: numeric(z.coerce.number().int().min(1).max(100).default(5)),
+
+  // ── Escrow proof export ────────────────────────────────────────────────────
+  ESCROW_PROOF_ATTESTATION_SECRET: z.string().trim().min(16).default('change_me_in_prod_change_me'),
+  ESCROW_PROOF_EXPORT_RATE_LIMIT_MAX: numeric(
+    z.coerce.number().int().min(1).max(10000).default(20),
+  ),
+  ESCROW_PROOF_EXPORT_RATE_LIMIT_WINDOW_MS: numeric(
+    z.coerce.number().int().min(1000).max(86400000).default(900000),
+  ),
 
   // ── Admin dashboard ──────────────────────────────────────────────────────
   /** TTL (s) of the Redis cache for aggregated admin dashboard metrics. Default: 60 */
@@ -614,6 +678,19 @@ if (env.WEBHOOK_RETRY_BASE_MS > env.WEBHOOK_RETRY_MAX_MS) {
 
 if (env.EVENTLOG_RETRY_BASE_MS > env.EVENTLOG_RETRY_MAX_MS) {
   console.error('❌ EVENTLOG_RETRY_BASE_MS cannot exceed EVENTLOG_RETRY_MAX_MS');
+  process.exit(1);
+}
+
+if (
+  env.NODE_ENV === 'production' &&
+  !env.POD_ATTESTATION_SIGNING_KEY &&
+  env.POD_ATTESTATION_SECRET === 'change_me_in_prod_change_me'
+) {
+  // eslint-disable-next-line no-console
+  console.error(
+    '❌ POD_ATTESTATION_SIGNING_KEY or a non-default POD_ATTESTATION_SECRET ' +
+      'is required in production to sign proof-of-delivery payloads',
+  );
   process.exit(1);
 }
 

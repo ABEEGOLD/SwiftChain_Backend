@@ -1,19 +1,108 @@
 import { Types } from 'mongoose';
 import AuditLog from '../models/AuditLog';
 
-export type HandoffAuditOutcome = 'verified' | 'invalid' | 'expired' | 'reused';
+export type HandoffAuditOutcome =
+  | 'verified'
+  | 'success'
+  | 'invalid'
+  | 'forged'
+  | 'expired'
+  | 'reused'
+  | 'revoked'
+  | 'malformed'
+  | 'network-failure';
 
 export interface HandoffScanInput {
   deliveryId?: string;
   token: string;
   outcome: HandoffAuditOutcome;
+  failureReason?: string;
   device?: string;
   ip?: string;
   actorId?: string;
 }
 
+export interface HandoffQrRegenerationInput {
+  deliveryId: string;
+  actorId?: string;
+  /** Why the token was (re)issued; see QrRegenerationReason in deliveryQrService. */
+  reason: string;
+  /** True when a prior token existed and was invalidated by this issuance. */
+  regenerated: boolean;
+  previousTokenHash: string | null;
+  newTokenHash: string;
+  previousExpiresAt: Date | null;
+  expiresAt: Date;
+  ttlSeconds: number;
+}
+
+export interface CompletionOverrideAuditInput {
+  deliveryId: string;
+  actorId: string;
+  role: string;
+  reason: string;
+}
+
 export class AuditService {
   private queue: Array<Record<string, unknown>> = [];
+
+  /**
+   * Persist one handoff QR issuance/regeneration audit record (issue #380).
+   * Written immediately rather than queued: a regeneration must not report
+   * success without its audit trail. Only token hashes are stored, never
+   * the token itself.
+   */
+  async recordHandoffQrRegeneration(input: HandoffQrRegenerationInput): Promise<void> {
+    await AuditLog.create({
+      action: input.regenerated ? 'handoff.qr_regenerated' : 'handoff.qr_issued',
+      actor:
+        input.actorId && Types.ObjectId.isValid(input.actorId)
+          ? new Types.ObjectId(input.actorId)
+          : null,
+      targetType: 'Delivery',
+      targetId: Types.ObjectId.isValid(input.deliveryId)
+        ? new Types.ObjectId(input.deliveryId)
+        : null,
+      description: input.regenerated
+        ? `Handoff QR regenerated (${input.reason}); prior token invalidated`
+        : `Handoff QR issued (${input.reason})`,
+      meta: {
+        reason: input.reason,
+        regenerated: input.regenerated,
+        previousTokenHash: input.previousTokenHash,
+        newTokenHash: input.newTokenHash,
+        previousExpiresAt: input.previousExpiresAt?.toISOString() ?? null,
+        expiresAt: input.expiresAt.toISOString(),
+        ttlSeconds: input.ttlSeconds,
+        timestamp: new Date().toISOString(),
+      },
+    });
+  }
+
+  /**
+   * Audit-log an admin/enterprise completion override (issue #381).
+   *
+   * Written synchronously (not queued like handoff scans) and allowed to
+   * throw: the override path fails closed if the audit entry cannot be
+   * recorded, so a delivery is never completed by override off the record.
+   */
+  async recordCompletionOverride(input: CompletionOverrideAuditInput): Promise<void> {
+    await AuditLog.create({
+      action: 'delivery.completion_override',
+      actor: Types.ObjectId.isValid(input.actorId) ? new Types.ObjectId(input.actorId) : null,
+      targetType: 'Delivery',
+      targetId: Types.ObjectId.isValid(input.deliveryId)
+        ? new Types.ObjectId(input.deliveryId)
+        : null,
+      description: `Delivery completed by ${input.role} override without verified on-chain handoff proof: ${input.reason}`,
+      meta: {
+        actorId: input.actorId,
+        role: input.role,
+        reason: input.reason,
+        timestamp: new Date().toISOString(),
+      },
+    });
+  }
 
   async recordHandoffScan(input: HandoffScanInput): Promise<void> {
     const targetId =
@@ -32,6 +121,7 @@ export class AuditService {
       description: `Handoff scan ${input.outcome}`,
       meta: {
         tokenOutcome: input.outcome,
+        ...(input.failureReason ? { failureReason: input.failureReason } : {}),
         tokenHash: input.token,
         device: input.device?.slice(0, 512) ?? null,
         ip: input.ip?.slice(0, 64) ?? null,
@@ -77,7 +167,7 @@ export class AuditService {
   async countRepeatedFailures(deliveryId: string, ip?: string): Promise<number> {
     const query: Record<string, unknown> = {
       action: 'handoff.scan',
-      'meta.tokenOutcome': { $ne: 'verified' },
+      'meta.tokenOutcome': { $nin: ['verified', 'success'] },
     };
     if (Types.ObjectId.isValid(deliveryId)) {
       query.targetId = new Types.ObjectId(deliveryId);
