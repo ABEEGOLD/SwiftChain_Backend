@@ -5,7 +5,7 @@ import authenticate from '../middleware/authenticate';
 import {
   uploadProofOfDeliveryHandler,
   getProofOfDeliveryHandler,
-  submitProofAttestationHandler,
+  verifyProofOfDeliveryHandler,
   shareProofOfDeliveryHandler,
   getSharedProofOfDeliveryHandler,
   revokeProofShareLinkHandler,
@@ -57,11 +57,11 @@ router.post('/:id/proof-of-delivery', upload.single('file'), uploadProofOfDelive
 router.get('/:id/proof-of-delivery', getProofOfDeliveryHandler);
 
 /**
- * @route   POST /api/v1/deliveries/:id/proof-of-delivery/attestation
- * @desc    (Re)submit photo-hash attestation on-chain; GET exposes hash+status
+ * @route   GET /api/v1/deliveries/:id/proof-of-delivery/verify
+ * @desc    Verify the signed proof-of-delivery payload for a delivery
  * @access  Authenticated
  */
-router.post('/:id/proof-of-delivery/attestation', submitProofAttestationHandler);
+router.get('/:id/proof-of-delivery/verify', verifyProofOfDeliveryHandler);
 router.post('/:id/proof/share', shareProofOfDeliveryHandler);
 router.delete('/:id/proof/share/:shareId', revokeProofShareLinkHandler);
 

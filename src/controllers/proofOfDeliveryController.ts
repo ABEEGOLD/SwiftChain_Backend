@@ -185,30 +185,20 @@ export const revokeProofShareLinkHandler = async (
 };
 
 /**
- * POST /api/v1/deliveries/:id/proof-of-delivery/attestation
- * (Re)submit the photo-hash attestation on-chain (#374 recovery path).
+ * GET /api/v1/deliveries/:id/proof-of-delivery/verify
+ *
+ * Returns the signed proof-of-delivery payload as persisted, with whether
+ * it verifies untampered, so third parties can check the handoff proof
+ * (and re-verify the Ed25519 signature themselves from the public key).
  */
-export const submitProofAttestationHandler = async (
+export const verifyProofOfDeliveryHandler = async (
   req: Request<{ id: string }>,
   res: Response,
   next: NextFunction,
 ): Promise<void> => {
   try {
-    const result = await proofOfDeliveryService.submitAttestation(req.params.id);
-    sendSuccess(
-      res,
-      {
-        attestation: {
-          status: 'submitted',
-          photoHash: result.attestation.photoHash,
-          transactionHash: result.transactionHash,
-          ledger: result.ledger,
-          attempts: result.attempts,
-        },
-      },
-      'Proof of delivery attestation submitted',
-      StatusCodes.OK,
-    );
+    const verification = await proofOfDeliveryService.verifyProofOfDelivery(req.params.id);
+    sendSuccess(res, { verification }, 'Proof of delivery verification', StatusCodes.OK);
   } catch (error) {
     next(error);
   }

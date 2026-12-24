@@ -1,196 +1,267 @@
-/**
- * deliveryQrService.ts — one-time-use anti-replay handoff tokens (#377).
- *
- * Each QR token carries a nonce. Redeeming atomically claims the nonce:
- * Redis `SET key value NX PX ttl` when a Redis client is injected, otherwise
- * the Mongo unique index on HandoffNonceClaim.nonceHash. Only the first
- * claim wins; reuse is rejected (409) and audit-logged with hashed token,
- * device and time metadata. Revocation pre-claims the nonce as `revoked`,
- * so a revoked token can never be redeemed even before expiry.
- * Fail-closed: any store error rejects the redeem rather than allowing it.
- */
-import crypto from 'crypto';
-import { StatusCodes } from 'http-status-codes';
-import HandoffNonceClaim from '../models/HandoffNonceClaim';
+import { Types } from 'mongoose';
+import QRCode from 'qrcode';
+import httpStatus from 'http-status-codes';
+import Delivery, { DeliveryStatus } from '../models/Delivery';
 import auditService from './auditService';
-import AppError from '../utils/AppError';
 import logger from '../config/logger';
-import { hashQrToken, verifyQrToken, QrTokenError } from '../utils/qrToken';
+import { AppError } from '../utils/AppError';
+import { hashQrToken, issueQrToken } from '../utils/qrToken';
 
-/** Minimal Redis seam (ioredis-compatible subset) for SETNX claims. */
-export interface NonceRedisClient {
-  set(
-    key: string,
-    value: string,
-    mode: 'NX',
-    expiryMode: 'PX',
-    ttlMs: number,
-  ): Promise<'OK' | null>;
-  get(key: string): Promise<string | null>;
-}
+/**
+ * Handoff QR expiry policy and safe regeneration (issue #380).
+ *
+ * Policy:
+ * - Token lifetime is the validated `QR_TOKEN_TTL_SECONDS` config
+ *   (1–86400s, default 1800s); the expiry stored on the delivery is the
+ *   exact expiry embedded in the signed token, never recomputed.
+ * - A token verifies strictly before its expiry instant.
+ * - Regeneration is allowed only before verification: once a token has
+ *   been used (`handoffTokenUsedAt` set) no new token may be issued.
+ * - Regeneration atomically invalidates the prior token. The swap is a
+ *   compare-and-swap on the previous token hash (and on the token still
+ *   being unused), so two concurrent regenerations cannot both win: the
+ *   loser gets a 409 and the winner's token is the only valid one. An
+ *   in-process in-flight guard rejects a second regeneration for the same
+ *   delivery while one is already running (the CAS covers the
+ *   cross-process race), so a caller never receives a QR code that a
+ *   concurrent regeneration has already silently invalidated. The same
+ *   CAS guard makes regeneration vs. verification mutually exclusive —
+ *   whichever atomic update lands first wins.
+ * - Every issuance/regeneration is logged and written to the audit trail
+ *   with its reason; only token hashes are recorded.
+ */
 
-export interface ClaimMeta {
-  device?: string;
-  ip?: string;
+export const QR_REGENERATION_REASONS = [
+  'initial_issue',
+  'expired_token',
+  'renewal_requested',
+  'lost_or_unreadable',
+  'recipient_changed',
+  'security_concern',
+] as const;
+
+export type QrRegenerationReason = (typeof QR_REGENERATION_REASONS)[number];
+
+export interface GenerateHandoffQrOptions {
+  /** Caller-supplied reason; must be one of QR_REGENERATION_REASONS. */
+  reason?: string;
+  /** Authenticated user requesting the (re)issuance, for the audit trail. */
   actorId?: string;
+  /** Clock override for tests; defaults to the current time. */
+  now?: Date;
 }
 
-export interface ClaimedHandoff {
+export interface HandoffQrCodeResult {
+  /** Base64 PNG data URL of the QR code. */
+  qrCode: string;
+  /** Signed verification token (kept out of API responses). */
+  token: string;
+  /** When the token expires. */
+  expiresAt: Date;
+  /** Delivery the QR code belongs to. */
   deliveryId: string;
-  expiresAt: number;
-  nonce: string;
-  version: 1 | 2;
-  state: 'verified';
+  /** True when a prior token existed and was invalidated. */
+  regenerated: boolean;
+  /** Reason recorded for this (re)issuance. */
+  reason: QrRegenerationReason;
+  /** Configured token lifetime in seconds. */
+  ttlSeconds: number;
 }
 
-function nonceHash(nonce: string): string {
-  return crypto.createHash('sha256').update(nonce).digest('hex');
-}
+const HANDOFF_TOKEN_FIELDS =
+  '+handoffTokenHash +handoffTokenExpiresAt +handoffTokenUsedAt ' +
+  '+handoffTokenRegeneratedAt +handoffTokenRegenerationCount';
 
-function isDuplicateKey(error: unknown): boolean {
-  return typeof error === 'object' && error !== null && (error as { code?: number }).code === 11000;
+function resolveReason(
+  supplied: string | undefined,
+  fallback: QrRegenerationReason,
+): QrRegenerationReason {
+  if (supplied === undefined || supplied === '') return fallback;
+  if ((QR_REGENERATION_REASONS as readonly string[]).includes(supplied)) {
+    return supplied as QrRegenerationReason;
+  }
+  throw new AppError(
+    `Invalid QR regeneration reason. Allowed: ${QR_REGENERATION_REASONS.join(', ')}`,
+    httpStatus.BAD_REQUEST,
+  );
 }
 
 export class DeliveryQrService {
-  constructor(private readonly redis?: NonceRedisClient) {}
-
-  private redisKey(hash: string): string {
-    return `handoff:nonce:${hash}`;
-  }
-
-  /** Atomically claim `hash`; returns false when already claimed/revoked. */
-  private async atomicClaim(
-    hash: string,
-    record: {
-      tokenHash: string;
-      deliveryId: string;
-      state: 'claimed' | 'revoked';
-      expiresAt: Date;
-    },
-    meta: ClaimMeta,
-  ): Promise<boolean> {
-    const ttlMs = Math.max(1, record.expiresAt.getTime() - Date.now());
-    if (this.redis) {
-      const result = await this.redis.set(this.redisKey(hash), record.state, 'NX', 'PX', ttlMs);
-      if (result !== 'OK') return false;
-      // Mirror to Mongo for audit/revocation visibility; Redis already won.
-      await HandoffNonceClaim.updateOne(
-        { nonceHash: hash },
-        {
-          $setOnInsert: {
-            nonceHash: hash,
-            ...record,
-            device: meta.device?.slice(0, 512),
-            ip: meta.ip?.slice(0, 64),
-            claimedAt: new Date(),
-          },
-        },
-        { upsert: true },
-      );
-      return true;
-    }
-    try {
-      await HandoffNonceClaim.create({
-        nonceHash: hash,
-        ...record,
-        device: meta.device?.slice(0, 512),
-        ip: meta.ip?.slice(0, 64),
-        claimedAt: new Date(),
-      });
-      return true;
-    } catch (error) {
-      if (isDuplicateKey(error)) return false;
-      throw error;
-    }
-  }
-
-  private async logReuse(deliveryId: string, token: string, meta: ClaimMeta): Promise<void> {
-    logger.warn(
-      `[DeliveryQrService] QR token reuse rejected delivery=${deliveryId} tokenHash=${hashQrToken(
-        token,
-      )} at=${new Date().toISOString()}`,
-    );
-    await auditService.recordHandoffScan({
-      deliveryId,
-      token: hashQrToken(token),
-      outcome: 'reused',
-      device: meta.device,
-      ip: meta.ip,
-      actorId: meta.actorId,
-    });
-    await auditService.flushHandoffScans();
-  }
+  /** Deliveries with a QR (re)issuance currently in flight in this process. */
+  private readonly inFlight = new Set<string>();
 
   /**
-   * Verify + atomically claim a handoff token. Exactly one of N parallel
-   * redeems succeeds; the rest get 409. Expired tokens align with the
-   * lifecycle `expired` transition and are never claimed.
+   * Issue a handoff QR token, regenerating (and atomically invalidating
+   * the prior token) when one already exists. Only allowed while the
+   * delivery is IN_PROGRESS and no token has been verified yet.
    */
-  async claimHandoffToken(
-    token: string,
-    expectedDeliveryId: string,
-    meta: ClaimMeta = {},
-  ): Promise<ClaimedHandoff> {
-    let decoded;
+  async generateHandoffQrCode(
+    deliveryId: string,
+    options: GenerateHandoffQrOptions = {},
+  ): Promise<HandoffQrCodeResult> {
+    if (!Types.ObjectId.isValid(deliveryId)) {
+      throw new AppError('Invalid delivery ID', httpStatus.BAD_REQUEST);
+    }
+    // Registered synchronously, before any await, so a concurrent call for
+    // the same delivery always observes it and is rejected rather than
+    // silently invalidating the QR code the first caller is about to get.
+    if (this.inFlight.has(deliveryId)) {
+      throw new AppError(
+        'QR token regeneration already in progress for this delivery; retry shortly',
+        httpStatus.CONFLICT,
+      );
+    }
+    this.inFlight.add(deliveryId);
     try {
-      decoded = verifyQrToken(token);
-    } catch (error) {
-      const outcome =
-        error instanceof QrTokenError && error.code === 'expired' ? 'expired' : 'invalid';
-      await auditService.recordHandoffScan({
-        deliveryId: expectedDeliveryId,
-        token: hashQrToken(token),
-        outcome,
-        device: meta.device,
-        ip: meta.ip,
-        actorId: meta.actorId,
+      return await this.issueHandoffQrCode(deliveryId, options);
+    } finally {
+      this.inFlight.delete(deliveryId);
+    }
+  }
+
+  private async issueHandoffQrCode(
+    deliveryId: string,
+    options: GenerateHandoffQrOptions,
+  ): Promise<HandoffQrCodeResult> {
+    const now = options.now ?? new Date();
+
+    const delivery = await Delivery.findById(deliveryId).select(HANDOFF_TOKEN_FIELDS).lean();
+    if (!delivery) {
+      throw new AppError('Delivery not found', httpStatus.NOT_FOUND);
+    }
+    if (String(delivery.status) !== DeliveryStatus.IN_PROGRESS) {
+      throw new AppError(
+        `Delivery is not eligible for handoff. Current status: ${delivery.status}`,
+        httpStatus.BAD_REQUEST,
+      );
+    }
+    if (delivery.handoffTokenUsedAt) {
+      throw new AppError(
+        'QR token has already been verified and cannot be regenerated',
+        httpStatus.CONFLICT,
+      );
+    }
+
+    const previousTokenHash = delivery.handoffTokenHash ?? null;
+    const previousExpiresAt = delivery.handoffTokenExpiresAt
+      ? new Date(delivery.handoffTokenExpiresAt)
+      : null;
+    const regenerated = previousTokenHash !== null;
+    const reason = resolveReason(
+      options.reason,
+      !regenerated
+        ? 'initial_issue'
+        : previousExpiresAt && previousExpiresAt.getTime() <= now.getTime()
+          ? 'expired_token'
+          : 'renewal_requested',
+    );
+
+    const issued = issueQrToken(deliveryId, now.getTime());
+    const newTokenHash = hashQrToken(issued.token);
+
+    // Render before the swap so a rendering failure cannot strand the
+    // delivery with an invalidated prior token and no replacement.
+    const qrCode = await QRCode.toDataURL(
+      JSON.stringify({ deliveryId, token: issued.token, type: 'swiftchain_handoff' }),
+      {
+        type: 'image/png',
+        width: 300,
+        margin: 2,
+        color: { dark: '#000000', light: '#FFFFFF' },
+      },
+    );
+
+    // Compare-and-swap: only succeeds if the token state we read is still
+    // current — same prior hash (or still none) and still unverified.
+    const updated = await Delivery.findOneAndUpdate(
+      {
+        _id: deliveryId,
+        status: DeliveryStatus.IN_PROGRESS,
+        $and: [
+          { $or: [{ handoffTokenUsedAt: { $exists: false } }, { handoffTokenUsedAt: null }] },
+          regenerated
+            ? { handoffTokenHash: previousTokenHash }
+            : { $or: [{ handoffTokenHash: { $exists: false } }, { handoffTokenHash: null }] },
+        ],
+      },
+      {
+        $set: {
+          handoffTokenHash: newTokenHash,
+          handoffTokenExpiresAt: issued.expiresAt,
+          handoffTokenRegeneratedAt: now,
+          handoffTokenLastRegenerationReason: reason,
+        },
+        $unset: { handoffTokenUsedAt: '' },
+        $inc: { handoffTokenRegenerationCount: regenerated ? 1 : 0 },
+      },
+      { new: true, runValidators: true },
+    ).lean();
+
+    if (!updated) {
+      throw await this.conflictError(deliveryId);
+    }
+
+    try {
+      await auditService.recordHandoffQrRegeneration({
+        deliveryId,
+        actorId: options.actorId,
+        reason,
+        regenerated,
+        previousTokenHash,
+        newTokenHash,
+        previousExpiresAt,
+        expiresAt: issued.expiresAt,
+        ttlSeconds: issued.ttlSeconds,
       });
-      await auditService.flushHandoffScans();
-      throw error;
-    }
-    if (decoded.deliveryId !== expectedDeliveryId) {
-      await this.logReuse(expectedDeliveryId, token, meta);
-      throw new AppError('QR token does not belong to this delivery', StatusCodes.BAD_REQUEST);
+    } catch (error) {
+      // Fail closed: no successful response without an audit record. The
+      // caller can simply regenerate again, invalidating this token.
+      logger.error(
+        `[DeliveryQrService] Audit write failed for QR regeneration delivery=${deliveryId} ` +
+          `reason=${reason}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      throw new AppError(
+        'QR code was regenerated but could not be audit-logged; please regenerate again',
+        httpStatus.INTERNAL_SERVER_ERROR,
+      );
     }
 
-    const won = await this.atomicClaim(
-      nonceHash(decoded.nonce),
-      {
-        tokenHash: hashQrToken(token),
-        deliveryId: decoded.deliveryId,
-        state: 'claimed',
-        expiresAt: new Date(decoded.expiresAt),
-      },
-      meta,
+    logger.info(
+      `[DeliveryQrService] Handoff QR ${regenerated ? 'regenerated' : 'issued'} ` +
+        `delivery=${deliveryId} reason=${reason} ttlSeconds=${issued.ttlSeconds} ` +
+        `expiresAt=${issued.expiresAt.toISOString()} actor=${options.actorId ?? 'unknown'}`,
     );
-    if (!won) {
-      await this.logReuse(decoded.deliveryId, token, meta);
-      throw new AppError('QR token has already been used or revoked', StatusCodes.CONFLICT);
-    }
-    return { ...decoded, state: 'verified' };
+
+    return {
+      qrCode,
+      token: issued.token,
+      expiresAt: issued.expiresAt,
+      deliveryId,
+      regenerated,
+      reason,
+      ttlSeconds: issued.ttlSeconds,
+    };
   }
 
-  /** Revoke a token before redemption; later redeems are rejected as reuse. */
-  async revokeHandoffToken(token: string, meta: ClaimMeta = {}): Promise<{ revoked: boolean }> {
-    const decoded = verifyQrToken(token);
-    const won = await this.atomicClaim(
-      nonceHash(decoded.nonce),
-      {
-        tokenHash: hashQrToken(token),
-        deliveryId: decoded.deliveryId,
-        state: 'revoked',
-        expiresAt: new Date(decoded.expiresAt),
-      },
-      meta,
+  /** Explain why the compare-and-swap lost, from the now-current state. */
+  private async conflictError(deliveryId: string): Promise<AppError> {
+    const current = await Delivery.findById(deliveryId).select(HANDOFF_TOKEN_FIELDS).lean();
+    if (current?.handoffTokenUsedAt) {
+      return new AppError(
+        'QR token has already been verified and cannot be regenerated',
+        httpStatus.CONFLICT,
+      );
+    }
+    if (current && String(current.status) !== DeliveryStatus.IN_PROGRESS) {
+      return new AppError(
+        `Delivery is not eligible for handoff. Current status: ${current.status}`,
+        httpStatus.CONFLICT,
+      );
+    }
+    return new AppError(
+      'QR token was regenerated concurrently; retry to get the current code',
+      httpStatus.CONFLICT,
     );
-    return { revoked: won };
-  }
-
-  /** True when the nonce is already claimed or revoked. */
-  async isNonceClaimed(nonce: string): Promise<boolean> {
-    const hash = nonceHash(nonce);
-    if (this.redis) return (await this.redis.get(this.redisKey(hash))) !== null;
-    return (await HandoffNonceClaim.exists({ nonceHash: hash })) !== null;
   }
 }
 

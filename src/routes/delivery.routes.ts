@@ -360,6 +360,11 @@ router.patch('/:id/restore', deliveryController.restore.bind(deliveryController)
  *       QR encodes a delivery ID and a time-limited HMAC-signed token.
  *
  *       The QR code is only generated if the delivery is in the IN_PROGRESS status.
+ *       Token lifetime is QR_TOKEN_TTL_SECONDS. Regenerating before
+ *       verification atomically invalidates the prior token and is
+ *       audit-logged with its reason; after verification it returns 409.
+ *       Use POST /v1/deliveries/{id}/qrcode/regenerate with { reason } to
+ *       regenerate explicitly.
  *     security:
  *       - bearerAuth: []
  *     parameters:
@@ -402,6 +407,8 @@ router.patch('/:id/restore', deliveryController.restore.bind(deliveryController)
  *         $ref: '#/components/responses/Unauthorized'
  *       404:
  *         $ref: '#/components/responses/NotFound'
+ *       409:
+ *         description: Token already verified, or regenerated concurrently
  */
 router.get(
   '/:id/qrcode',
@@ -409,49 +416,12 @@ router.get(
   deliveryController.generateHandoffQrCode.bind(deliveryController),
 );
 
-/**
- * @openapi
- * /v1/deliveries/{id}/handoff/verify:
- *   post:
- *     tags: [Deliveries]
- *     summary: Verify a handoff QR token (one-time)
- *     description: |
- *       Verifies the scanned token against its lifecycle state. Only a
- *       token in the `issued` state can verify, exactly once; reused,
- *       expired and revoked tokens are rejected. Every scan attempt is
- *       persisted on the token and in the audit log.
- *     security:
- *       - bearerAuth: []
- *     parameters:
- *       - in: path
- *         name: id
- *         required: true
- *         schema:
- *           type: string
- *     requestBody:
- *       required: true
- *       content:
- *         application/json:
- *           schema:
- *             type: object
- *             required: [token]
- *             properties:
- *               token:
- *                 type: string
- *     responses:
- *       200:
- *         description: Handoff verified; token state is now `verified`
- *       400:
- *         description: Invalid token, or token belongs to another delivery
- *       401:
- *         $ref: '#/components/responses/Unauthorized'
- *       404:
- *         $ref: '#/components/responses/NotFound'
- *       409:
- *         description: Token already used (reused) or revoked
- *       410:
- *         description: Token expired
- */
+router.post(
+  '/:id/qrcode/regenerate',
+  authenticate,
+  deliveryController.generateHandoffQrCode.bind(deliveryController),
+);
+
 router.post('/:id/handoff/verify', authenticate, verifyHandoffQr);
 
 /**

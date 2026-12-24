@@ -66,19 +66,16 @@ export class DlqService {
         return retried;
       }
 
-      // Escalated on-chain completion submissions (#373) re-drive through
-      // the delivery proof service, whose atomic claim prevents a retry
-      // racing the original attempt from double-submitting. Dynamic import:
-      // that service imports this one.
-      if (entry.payload?.type === 'delivery-completion') {
-        const { deliveryProofService } = await import('./deliveryProofService');
-        const result = await deliveryProofService.submitOnChainCompletion(entry.payload.deliveryId);
-        if (result.outcome === 'dlq' || result.outcome === 'in-flight') {
-          throw new Error(result.error ?? `Completion retry outcome: ${result.outcome}`);
-        }
-        entry.status = DlqStatus.RESOLVED;
-        await entry.save();
-        return result;
+      // Proof-of-delivery attestations are submitted through an injected RPC
+      // client (ProofOfDeliveryService.submitAttestation), which this generic
+      // retry path does not hold. Refuse explicitly — and keep the entry
+      // pending — rather than replaying the attestation payload as an
+      // escrow-lock submission below.
+      if (entry.payload?.type === 'proof_of_delivery_attestation') {
+        throw new Error(
+          'Proof-of-delivery attestation entries cannot be replayed from the DLQ; ' +
+            'resubmit via ProofOfDeliveryService.submitAttestation with an attestation RPC client.',
+        );
       }
 
       // Dynamic import to break circular dependency with stellarService
