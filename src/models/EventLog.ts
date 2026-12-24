@@ -12,7 +12,9 @@ export interface IEventLog extends Document {
   eventData?: Record<string, unknown>;
   /** When the indexer first wrote this event row. */
   indexedAt?: Date | null;
+  indexedAt?: Date;
   processedAt: Date | null;
+  indexedAt?: Date | null;
   status: 'pending' | 'processed' | 'failed';
   errorMessage?: string | null;
   retries: number;
@@ -87,6 +89,13 @@ const EventLogSchema = new Schema<IEventLog, IEventLogModel>(
     },
     indexedAt: { type: Date, required: false },
     processedAt: { type: Date, required: false, default: null },
+    },
+    indexedAt: { type: Date, required: false },
+    processedAt: {
+      type: Date,
+      default: null,
+    },
+    indexedAt: { type: Date, required: false },
     status: {
       type: String,
       required: true,

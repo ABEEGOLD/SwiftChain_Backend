@@ -67,6 +67,10 @@ const makeEvent = (ledger: number, txHash: string): StellarRpc.Api.EventResponse
     txHash,
     topic: [xdr.ScVal.scvSymbol(TOPIC), nativeToScVal(`delivery-${ledger}`, { type: 'string' })],
     value: nativeToScVal({ amount: 100, asset: 'XLM', funded_by: 'GFUNDER' }),
+    // Valid escrow_funded payload: ingestion validates payloads before
+    // dispatch, so a void value would be rejected as malformed.
+    topic: [xdr.ScVal.scvSymbol(TOPIC), nativeToScVal(`DLV-${ledger}`, { type: 'string' })],
+    value: nativeToScVal({ amount: 100, asset: 'XLM', funded_by: 'GFUNDER1' }),
     inSuccessfulContractCall: true,
     pagingToken: `ev-${ledger}`,
   }) as unknown as StellarRpc.Api.EventResponse;
