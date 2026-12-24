@@ -28,13 +28,21 @@ describe('handoff proof audit integration', () => {
       status: DeliveryStatus.IN_PROGRESS,
       trackingNumber: 'H-1',
     });
-    const first = generateQrToken(String(delivery._id));
+    const first = generateQrToken(
+      String(delivery._id),
+      Date.now(),
+      '00000000-0000-4000-8000-000000000001',
+    );
     await Delivery.updateOne(
       { _id: delivery._id },
       { handoffTokenHash: hashQrToken(first), handoffTokenExpiresAt: new Date(Date.now() + 60000) },
     );
 
-    const second = generateQrToken(String(delivery._id));
+    const second = generateQrToken(
+      String(delivery._id),
+      Date.now(),
+      '00000000-0000-4000-8000-000000000002',
+    );
     await Delivery.updateOne(
       { _id: delivery._id },
       {

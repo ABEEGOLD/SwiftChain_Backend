@@ -10,7 +10,9 @@ export interface IEventLog extends Document {
   /** Content-addressed SHA-256 hash over (contractId, topic, payload) + ledgerContext (#336). */
   eventHash?: string | null;
   eventData?: Record<string, unknown>;
+  indexedAt?: Date;
   processedAt: Date | null;
+  indexedAt?: Date | null;
   status: 'pending' | 'processed' | 'failed';
   errorMessage?: string | null;
   retries: number;
@@ -79,12 +81,15 @@ const EventLogSchema = new Schema<IEventLog, IEventLogModel>(
     },
     eventData: {
       type: Schema.Types.Mixed,
-      default: null,
+      required: true,
+      default: {},
     },
+    indexedAt: { type: Date, required: false },
     processedAt: {
       type: Date,
       default: null,
     },
+    indexedAt: { type: Date, required: false },
     status: {
       type: String,
       required: true,
