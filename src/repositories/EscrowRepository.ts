@@ -1,5 +1,10 @@
 import { Types } from 'mongoose';
-import Escrow, { EscrowStatus, IEscrow, IEscrowTransaction } from '../models/Escrow';
+import Escrow, {
+  EscrowStatus,
+  IEscrow,
+  IEscrowBalanceVerification,
+  IEscrowTransaction,
+} from '../models/Escrow';
 import { BaseRepository } from './BaseRepository';
 import { ReadOptions, WriteOptions } from './types';
 
@@ -83,9 +88,58 @@ export class EscrowRepository extends BaseRepository<IEscrow> {
     );
   }
 
+  /**
+   * Record the outcome of an asset/balance verification against the contract.
+   *
+   * Written on every verification, not only on mismatch, so the admin review
+   * surface can distinguish "checked and healthy" from "never checked".
+   */
+  async recordBalanceVerification(
+    escrowId: string,
+    verification: IEscrowBalanceVerification,
+  ): Promise<IEscrow | null> {
+    if (!this.isValidId(escrowId)) return null;
+    return this.updateById(escrowId, { balanceVerification: verification } as Partial<IEscrow>);
+  }
+
   /** All escrows currently in a given lifecycle state. */
   async findByStatus(status: EscrowStatus, options?: ReadOptions<IEscrow>): Promise<IEscrow[]> {
     return this.find({ status }, options);
+  }
+
+  async findBySchemaVersion(
+    schemaVersion: string,
+    options?: ReadOptions<IEscrow>,
+  ): Promise<IEscrow[]> {
+    return this.find({ schemaVersion }, options);
+  }
+
+  async findNeedingReverification(options?: ReadOptions<IEscrow>): Promise<IEscrow[]> {
+    return this.find({ needsReverify: true }, options);
+  }
+
+  async stampVerificationVersion(
+    id: string,
+    schemaVersion: string,
+    abiVersion: string,
+    verifiedAt: Date,
+  ): Promise<IEscrow | null> {
+    return this.updateById(id, {
+      $set: {
+        schemaVersion,
+        abiVersion,
+        lastVerifiedAt: verifiedAt,
+        needsReverify: false,
+      },
+    });
+  }
+
+  async flagAbiVersionMismatch(activeAbiVersion: string): Promise<number> {
+    const result = await this.model.updateMany(
+      { abiVersion: { $exists: true, $ne: activeAbiVersion } },
+      { $set: { needsReverify: true } },
+    );
+    return result.modifiedCount;
   }
 
   /**

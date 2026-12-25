@@ -67,12 +67,13 @@ export interface ScanLapsedFundingWindowsResult {
 }
 
 /** Categories of escrows surfaced to admins for review. */
-export type FlaggedEscrowFilter = 'disputed' | 'expired' | 'suspicious';
+export type FlaggedEscrowFilter = 'disputed' | 'expired' | 'suspicious' | 'balance_mismatch';
 
 export const FLAGGED_ESCROW_FILTERS: readonly FlaggedEscrowFilter[] = [
   'disputed',
   'expired',
   'suspicious',
+  'balance_mismatch',
 ];
 
 /** Input for listing escrows flagged for admin review. */
@@ -583,6 +584,11 @@ export class EscrowService {
       $or: [{ expiresAt: { $lte: nowUTC() } }, { payerAddress: { $in: [null, ''] } }],
     };
 
+    // Only a confirmed discrepancy is surfaced: an escrow whose contract
+    // could not be read is an operational problem, not a money-state one,
+    // and would otherwise bury the real mismatches (#349).
+    const balanceMismatch: FilterQuery<IEscrow> = { 'balanceVerification.state': 'mismatch' };
+
     switch (type) {
       case 'disputed':
         return disputed;
@@ -590,8 +596,10 @@ export class EscrowService {
         return expired;
       case 'suspicious':
         return suspicious;
+      case 'balance_mismatch':
+        return balanceMismatch;
       default:
-        return { $or: [disputed, expired, suspicious] };
+        return { $or: [disputed, expired, suspicious, balanceMismatch] };
     }
   }
 

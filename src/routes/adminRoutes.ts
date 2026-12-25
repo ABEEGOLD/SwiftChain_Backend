@@ -6,6 +6,7 @@ import { getDashboardMetrics } from '../controllers/dashboardController';
 import { dlqController } from '../controllers/dlqController';
 import eventLogController from '../controllers/eventLogController';
 import { UserRole } from '../interfaces/IUser';
+import { rotateAttestationKey } from '../controllers/attestationKeyController';
 import { buildQueryOptions } from '../middlewares/queryMiddleware';
 import { QueryFeatureConfig } from '../types/query';
 import { searchAdminDrivers } from '../controllers/adminDriverSearchController';
@@ -45,6 +46,7 @@ const adminDriverQueryConfig: QueryFeatureConfig = {
 // All admin routes require a valid JWT AND the admin role
 router.use(authenticate);
 router.use(requireRole(UserRole.ADMIN));
+router.post('/attestation-keys/rotate', rotateAttestationKey);
 
 /**
  * @openapi
@@ -389,6 +391,8 @@ router.get('/dlq', dlqController.getDlqEntries);
  *         description: Successfully retried the DLQ entry
  */
 router.post('/dlq/:id/retry', dlqController.retryDlqEntry);
+router.post('/dlq/requeue/bulk', dlqController.retryMany);
+router.delete('/dlq', dlqController.deleteMany);
 
 /**
  * @openapi
