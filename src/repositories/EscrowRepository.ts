@@ -39,69 +39,20 @@ export class EscrowRepository extends BaseRepository<IEscrow> {
     return this.findOne({ contractId }, options);
   }
 
-  /** Look up by MongoDB id or Soroban contract id. */
+  /**
+   * Look up an escrow by either its MongoDB ObjectId or its Soroban contract
+   * id. Returns `null` for malformed identifiers rather than throwing.
+   */
   async findByIdOrContractId(
     identifier: string,
     options?: ReadOptions<IEscrow>,
   ): Promise<IEscrow | null> {
-    if (this.isValidId(identifier)) return this.findById(identifier, options);
-    return this.findByContractId(identifier, options);
+    const value = identifier.trim();
+    if (!value) return null;
+    if (this.isValidId(value)) return this.findById(value, options);
+    if (value.startsWith('C')) return this.findByContractId(value, options);
+    return null;
   }
-
-  async findByTransactionHash(
-    identifier: string,
-    transactionHash: string,
-  ): Promise<IEscrow | null> {
-    return this.findOne({
-      ...this.identifierFilter(identifier),
-      'transactions.hash': transactionHash,
-    });
-  }
-
-  /** Atomically apply a confirmed release or refund event. */
-  async recordIndexedResolution(
-    identifier: string,
-    status: EscrowStatus.RELEASED | EscrowStatus.REFUNDED,
-    transaction: IEscrowTransaction,
-    occurredAt: Date,
-    terminalStatuses: EscrowStatus[],
-  ): Promise<IEscrow | null> {
-    const set: Record<string, unknown> = {
-      status,
-      lastSyncedLedger: transaction.ledger,
-    };
-
-    if (transaction.type === 'release') {
-      set.releaseTransactionHash = transaction.hash;
-      set.releasedAt = occurredAt;
-    } else {
-      set.refundTransactionHash = transaction.hash;
-      set.refundedAt = occurredAt;
-    }
-
-    return this.updateOne(
-      {
-        ...this.identifierFilter(identifier),
-        status: { $nin: terminalStatuses },
-      },
-      { $set: set, $push: { transactions: transaction } },
-    );
-  }
-
-  /**
-   * Record the outcome of an asset/balance verification against the contract.
-   *
-   * Written on every verification, not only on mismatch, so the admin review
-   * surface can distinguish "checked and healthy" from "never checked".
-   */
-  async recordBalanceVerification(
-    escrowId: string,
-    verification: IEscrowBalanceVerification,
-  ): Promise<IEscrow | null> {
-    if (!this.isValidId(escrowId)) return null;
-    return this.updateById(escrowId, { balanceVerification: verification } as Partial<IEscrow>);
-  }
-
   /** All escrows currently in a given lifecycle state. */
   async findByStatus(status: EscrowStatus, options?: ReadOptions<IEscrow>): Promise<IEscrow[]> {
     return this.find({ status }, options);

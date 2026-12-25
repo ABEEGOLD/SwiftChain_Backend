@@ -4,12 +4,7 @@ import { escrowTimelineController } from '../controllers/escrowTimeline.controll
 import validate from '../middleware/validate';
 import requireRole from '../middleware/requireRole';
 import { requireIdempotencyKey } from '../middlewares/idempotency';
-import { fundEscrowBodySchema } from '../validators/escrowValidator';
-import {
-  escrowTimelineByDeliveryParamsSchema,
-  escrowTimelineParamsSchema,
-  escrowTimelineQuerySchema,
-} from '../validators/escrowTimelineValidator';
+import { escrowAttestationParamsSchema, fundEscrowBodySchema } from '../validators/escrowValidator';
 import authenticate from '../middleware/authenticate';
 import { exportEscrowProof } from '../controllers/escrowProofExportController';
 
@@ -20,6 +15,8 @@ import { exportEscrowProof } from '../controllers/escrowProofExportController';
  *
  * Endpoints:
  *   POST /api/v1/escrow/fund                  — record an on-chain escrow_funded event (idempotent)
+ *   GET  /api/v1/escrow/:id/attestation       — signed status attestation (digest + signature)
+ *   GET  /api/v1/escrow/:id/verify            — alias returning the signed status attestation
  *   GET  /api/v1/escrow/delivery/:deliveryId  — escrow record for a delivery
  *   GET  /api/v1/escrow/contract/:contractId  — escrow record for a contract id
  *   GET  /api/v1/escrow/:escrowId/verification — canonical verification DTO
@@ -199,6 +196,101 @@ router.post(
 
 router.get('/delivery/:deliveryId', escrowController.getByDelivery.bind(escrowController));
 router.get('/contract/:contractId', escrowController.getByContract.bind(escrowController));
+
+/**
+ * @openapi
+ * /v1/escrow/{id}/attestation:
+ *   get:
+ *     tags: [Escrow]
+ *     summary: Get a signed escrow status attestation
+ *     description: |
+ *       Returns a tamper-evident snapshot of the persisted escrow status
+ *       (status, balance, ledger, timestamps and recorded transactions) together
+ *       with its canonical SHA-256 digest and Ed25519 signature.
+ *
+ *       Canonical payload serialization is UTF-8 JSON with object keys sorted
+ *       lexicographically at every depth. `digest` is the lowercase hex SHA-256
+ *       of that canonical JSON, `signature` is the base64 Ed25519 signature over
+ *       the raw digest bytes, and `publicKeyFingerprint` is the lowercase hex
+ *       SHA-256 of the signer's raw 32-byte Ed25519 public key.
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema:
+ *           type: string
+ *         description: Escrow MongoDB ObjectId or Soroban contract id (`C...`).
+ *     responses:
+ *       200:
+ *         description: Signed escrow status attestation
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: '#/components/schemas/EscrowAttestationResponse'
+ *       400:
+ *         $ref: '#/components/responses/ValidationError'
+ *       401:
+ *         $ref: '#/components/responses/Unauthorized'
+ *       404:
+ *         $ref: '#/components/responses/NotFound'
+ *       503:
+ *         description: Escrow attestation signing key is not configured or invalid
+ *         content:
+ *           application/json:
+ *             schema: { $ref: '#/components/schemas/ErrorResponse' }
+ */
+router.get(
+  '/:id/attestation',
+  validate({ params: escrowAttestationParamsSchema }),
+  escrowController.getAttestation.bind(escrowController),
+);
+
+/**
+ * @openapi
+ * /v1/escrow/{id}/verify:
+ *   get:
+ *     tags: [Escrow]
+ *     summary: Verify escrow status and return its signed attestation
+ *     description: |
+ *       Alias of `GET /v1/escrow/{id}/attestation`. Returns the signed escrow
+ *       status attestation containing `payload`, `digest`, `signature`,
+ *       `algorithm` and `publicKeyFingerprint`.
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema:
+ *           type: string
+ *         description: Escrow MongoDB ObjectId or Soroban contract id (`C...`).
+ *     responses:
+ *       200:
+ *         description: Signed escrow status attestation
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: '#/components/schemas/EscrowAttestationResponse'
+ *       400:
+ *         $ref: '#/components/responses/ValidationError'
+ *       401:
+ *         $ref: '#/components/responses/Unauthorized'
+ *       404:
+ *         $ref: '#/components/responses/NotFound'
+ *       503:
+ *         description: Escrow attestation signing key is not configured or invalid
+ *         content:
+ *           application/json:
+ *             schema: { $ref: '#/components/schemas/ErrorResponse' }
+ */
+router.get(
+  '/:id/verify',
+  validate({ params: escrowAttestationParamsSchema }),
+  escrowController.getAttestation.bind(escrowController),
+);
+
 router.get('/:escrowId/verification', escrowController.getVerification.bind(escrowController));
 
 /**

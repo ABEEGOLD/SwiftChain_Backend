@@ -1,8 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import httpStatus from 'http-status-codes';
 import { escrowService } from '../services/escrow.service';
-import { escrowProofService, type VerificationAuditContext } from '../services/escrowProofService';
-import type { IUser } from '../interfaces/IUser';
+import { attestationService } from '../services/attestationService';
 import { syncEscrowFundedEvents } from '../indexer/escrowHandlers';
 import { AppError } from '../utils/AppError';
 import { sendSuccess } from '../utils/responseWrapper';
@@ -81,71 +80,24 @@ export class EscrowController {
   }
 
   /**
-   * GET /api/v1/escrow/:escrowId/verify
+   * Return a signed, tamper-evident snapshot of the escrow's persisted status.
    *
-   * Verify an escrow and return its versioned on-chain proof payload. The
-   * result is cached with auto-refresh; the request is written to the
-   * verification audit trail.
+   * The response is the canonical attestation envelope
+   * `{ payload, digest, signature, algorithm, publicKeyFingerprint }`; callers
+   * can verify it independently with the exported verification helper or by
+   * recomputing the documented canonical digest.
+   *
+   * @route GET /api/v1/escrow/:id/attestation
    */
-  async verify(req: Request, res: Response, next: NextFunction): Promise<void> {
+  async getAttestation(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
-      const proof = await escrowProofService.verifyEscrow(
-        req.params.escrowId,
-        requestAuditContext(req),
+      const attestation = await attestationService.getEscrowStatusAttestation(req.params.id);
+      sendSuccess(
+        res,
+        attestation,
+        'Escrow status attestation generated successfully',
+        httpStatus.OK,
       );
-      sendSuccess(res, proof, 'Escrow verification retrieved successfully', httpStatus.OK);
-    } catch (error) {
-      next(error);
-    }
-  }
-
-  /** Public verification request (no authenticated actor). */
-  async verifyPublic(req: Request, res: Response, next: NextFunction): Promise<void> {
-    try {
-      const proof = await escrowProofService.verifyEscrow(
-        req.params.escrowId,
-        requestAuditContext(req, true),
-      );
-      sendSuccess(res, proof, 'Escrow verification retrieved successfully', httpStatus.OK);
-    } catch (error) {
-      next(error);
-    }
-  }
-
-  /** GET /api/v1/escrow/:escrowId/proof — authenticated proof view. */
-  async viewProof(req: Request, res: Response, next: NextFunction): Promise<void> {
-    try {
-      const proof = await escrowProofService.viewProof(
-        req.params.escrowId,
-        requestAuditContext(req),
-      );
-      sendSuccess(res, proof, 'Escrow proof retrieved successfully', httpStatus.OK);
-    } catch (error) {
-      next(error);
-    }
-  }
-
-  /** Public proof view (no authenticated actor). */
-  async viewPublicProof(req: Request, res: Response, next: NextFunction): Promise<void> {
-    try {
-      const proof = await escrowProofService.viewProof(
-        req.params.escrowId,
-        requestAuditContext(req, true),
-      );
-      sendSuccess(res, proof, 'Escrow proof retrieved successfully', httpStatus.OK);
-    } catch (error) {
-      next(error);
-    }
-  }
-
-  /** GET /api/v1/escrow/:escrowId/proof/export — JSON proof snapshot. */
-  async exportProof(req: Request, res: Response, next: NextFunction): Promise<void> {
-    try {
-      const snapshot = await escrowProofService.exportProof(
-        req.params.escrowId,
-        requestAuditContext(req),
-      );
-      sendSuccess(res, snapshot, 'Escrow proof exported successfully', httpStatus.OK);
     } catch (error) {
       next(error);
     }

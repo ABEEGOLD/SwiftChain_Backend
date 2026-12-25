@@ -34,6 +34,7 @@ import { nextEventLogRetryAt } from '../utils/eventLogBackoff';
 import { computeEventHashFromRpcEvent } from '../utils/eventHash';
 import { handleEscrowFundedEvent } from '../indexer/escrowHandlers';
 import { eventCorrelationService, extractEntityFromRpcEvent } from './eventCorrelationService';
+import prometheusMetricsService from './prometheusMetricsService';
 import { eventFeedService } from './eventFeedService';
 import prometheusMetricsService from './prometheusMetricsService';
 import type { SorobanGetEventsRequest } from './providers/sorobanRpcClient';
@@ -147,20 +148,11 @@ export interface EventReplayer {
 const DEFAULT_INTERVAL_MS = 10_000;
 const DEFAULT_PAGE_SIZE = 100;
 
-/**
- * Randomised delay around `baseMs`, drawn uniformly from
- * [base x (1 - ratio), base x (1 + ratio)]; ratio clamped to [0, 0.5].
- */
-export const computeJitteredInterval = (baseMs: number, ratio: number): number => {
-  const clampedRatio = Math.min(Math.max(ratio, 0), 0.5);
-  if (clampedRatio === 0) return baseMs;
-  const halfWindow = baseMs * clampedRatio;
-  return Math.round(baseMs + (Math.random() * 2 - 1) * halfWindow);
-};
-
-export function computeEmptyBackoff(baseMs: number, emptyRuns: number, threshold: number, maxMs: number): number {
-  if (emptyRuns < threshold) return baseMs;
-  return Math.min(maxMs, baseMs * 2 ** Math.max(0, emptyRuns - threshold));
+export function computeJitteredInterval(baseMs: number, ratio: number): number {
+  const safeRatio = Number.isFinite(ratio) ? Math.min(0.5, Math.max(0, ratio)) : 0;
+  if (safeRatio === 0 || baseMs <= 0) return baseMs;
+  const offset = (Math.random() * 2 - 1) * safeRatio * baseMs;
+  return Math.round(baseMs + offset);
 }
 
 /** Topic filter key as the RPC node expects it: the base64 XDR of the symbol. */
@@ -589,6 +581,7 @@ export class EventPoller implements EventReplayer {
                   eventId: event.id,
                   ledgerClosedAt: event.ledgerClosedAt,
                   payloadHash,
+                  inSuccessfulContractCall: event.inSuccessfulContractCall,
                 },
                 status: 'pending',
                 processedAt: null,
@@ -646,12 +639,10 @@ export class EventPoller implements EventReplayer {
         ?.payloadHash;
       if (recordedPayloadHash && recordedPayloadHash !== payloadHash) {
         prometheusMetricsService.recordIndexerIngestionError();
-      if (existingKeys.has(key) && recordedPayloadHash && recordedPayloadHash !== payloadHash) {
-        prometheusMetricsService.recordIndexerIngestionError();
-        indexerLog('error', '[EventPoller] Conflicting late replay rejected', context, {
-          topic,
-          transactionHash,
-        });
+        logger.error(
+          `[EventPoller] Conflicting late replay rejected — type=${eventType} tx=${transactionHash} ` +
+            `ledger=${event.ledger}`,
+        );
         throw new ConflictingEventReplayError(
           transactionHash,
           eventType,
@@ -667,6 +658,57 @@ export class EventPoller implements EventReplayer {
           recordedStatus: record.status,
         });
         outcomes.push('duplicates');
+        continue;
+      }
+
+      if (event.inSuccessfulContractCall === false) {
+        const revertReason = 'Contract call reverted on-chain (inSuccessfulContractCall=false)';
+        record.status = 'failed';
+        statusUpdates.set(key, {
+          _id: record._id,
+          update: {
+            status: 'failed',
+            errorMessage: revertReason,
+            lastError: revertReason,
+            nextRetryAt: null,
+          },
+        });
+
+        const target = extractEntityFromRpcEvent(eventType, event);
+        if (target) {
+          try {
+            await eventCorrelationService.recordCorrelation({
+              contractId: this.options.contractId,
+              transactionHash,
+              ledgerSequence: event.ledger,
+              eventType,
+              eventHash,
+              eventLogId: record._id,
+              topic: target.topic ?? topic,
+              entityType: target.entityType,
+              entityId: target.entityId,
+              metadata: {
+                eventId: event.id,
+                ledgerClosedAt: event.ledgerClosedAt,
+                reverted: true,
+                inSuccessfulContractCall: false,
+              },
+            });
+          } catch (error) {
+            indexerLog('error', '[EventPoller] Reverted event correlation failed', context, {
+              topic,
+              transactionHash,
+              error: error instanceof Error ? error.message : String(error),
+            });
+          }
+        }
+
+        prometheusMetricsService.recordIndexerEventFailed(eventType);
+        indexerLog('warn', '[EventPoller] Reverted contract event skipped', context, {
+          topic,
+          transactionHash,
+        });
+        outcomes.push('failed');
         continue;
       }
 

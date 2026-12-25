@@ -134,6 +134,7 @@ export class TransactionService {
       amount,
     });
     const { transaction: prepared, stroops } = envelope;
+    const estimatedFee = prepared.fee;
 
     logger.info(
       `[TransactionService] Escrow-lock XDR built — delivery=${String(delivery._id)} ` +

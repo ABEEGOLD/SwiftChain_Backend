@@ -216,6 +216,26 @@ describe('EventPoller', () => {
       expect(result).toMatchObject({ fetched: 2, processed: 1 });
     });
 
+    it('records reverted contract calls without dispatching them to handlers', async () => {
+      await setCheckpoint(100);
+      const event = buildEvent({ ledger: 101, txHash: 'tx-reverted' });
+      event.inSuccessfulContractCall = false;
+      const { rpc } = createFakeRpc(105, [event]);
+      const handle = jest.fn().mockResolvedValue(undefined);
+
+      const result = await createPoller(rpc, handle).pollOnce();
+
+      expect(handle).not.toHaveBeenCalled();
+      expect(await EventLog.findOne({ transactionHash: 'tx-reverted' }).lean()).toMatchObject({
+        status: 'failed',
+        errorMessage: 'Contract call reverted on-chain (inSuccessfulContractCall=false)',
+        nextRetryAt: null,
+        eventData: { inSuccessfulContractCall: false },
+      });
+      expect(result).toMatchObject({ processed: 0, failed: 1 });
+      expect(await readCheckpoint()).toBe(105);
+    });
+
     it('pages through getEvents until the node returns no more events', async () => {
       await setCheckpoint(100);
       const events = [101, 102, 103, 104, 105].map((ledger) => buildEvent({ ledger }));
@@ -488,7 +508,7 @@ describe('EventPoller', () => {
       deliveryId: number,
     ): StellarRpc.Api.EventResponse => {
       const event = buildEvent({ ledger, txHash });
-      event.topic[1] = nativeToScVal(String(deliveryId), { type: 'string' });
+      event.topic = [event.topic[0], xdr.ScVal.scvU64(xdr.Uint64.fromString(String(deliveryId)))];
       return event;
     };
 
@@ -578,12 +598,11 @@ describe('EventPoller', () => {
       const event = buildEvent({ ledger: 101, txHash: 'tx-1' });
       event.topic = [event.topic[0]];
       event.value = nativeToScVal({
-        deliveryId: 'delivery-101',
-        amount: 100,
+        delivery_id: 'DEL-101',
+        amount: 100n,
         asset: 'XLM',
         funded_by: 'GFUNDER123456',
       });
-      event.topic.splice(1);
       const { rpc } = createFakeRpc(105, [event]);
 
       await createPoller(
