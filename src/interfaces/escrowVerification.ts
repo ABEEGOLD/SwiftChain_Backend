@@ -14,6 +14,26 @@ export const escrowVerificationResponseSchema = z
     status: z.nativeEnum(EscrowStatus),
     /** True when RPC is behind the latest persisted proof/indexer ledger. */
     stale: z.boolean(),
+    /** Whether the response came from live chain state or the archived-state fallback. */
+    availability: z.enum(['live', 'escrow_archived']).default('live'),
+    archival: z
+      .object({
+        archivedAt: z.string().datetime({ offset: true }),
+        restoreRequired: z.boolean(),
+        explanation: z.string().min(1),
+      })
+      .strict()
+      .nullable()
+      .default(null),
+    verificationSchema: z
+      .object({
+        schemaVersion: z.string().min(1),
+        abiVersion: z.string().min(1),
+        needsReverify: z.boolean(),
+      })
+      .strict()
+      .nullable()
+      .default(null),
     /** On-chain transaction evidence for the current lifecycle status. */
     proof: z
       .object({

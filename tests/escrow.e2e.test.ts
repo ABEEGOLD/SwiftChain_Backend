@@ -56,6 +56,7 @@ jest.mock('../src/config/redis', () => ({
     get: jest.fn(),
     set: jest.fn(),
   },
+  getRedisClient: jest.fn(() => null),
 }));
 
 // ─── Mock Proof of Delivery Service ────────────────────────────────────

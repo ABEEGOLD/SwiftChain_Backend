@@ -9,7 +9,7 @@
 
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
-import { rpc as StellarRpc, xdr } from '@stellar/stellar-sdk';
+import { nativeToScVal, rpc as StellarRpc, xdr } from '@stellar/stellar-sdk';
 import EventLog from '../../src/models/EventLog';
 import { IndexerStatus } from '../../src/models/IndexerStatus';
 import CircuitBreaker from 'opossum';
@@ -129,8 +129,12 @@ const makeEvent = (ledger: number, txHash: string): StellarRpc.Api.EventResponse
     ledgerClosedAt: '2026-11-25T00:00:00Z',
     contractId: CONTRACT_ID,
     txHash,
-    topic: [xdr.ScVal.scvSymbol(TOPIC)],
-    value: xdr.ScVal.scvVoid(),
+    topic: [xdr.ScVal.scvSymbol(TOPIC), nativeToScVal(`delivery-${ledger}`, { type: 'string' })],
+    value: nativeToScVal({ amount: 100, asset: 'XLM', funded_by: 'GFUNDER' }),
+    // Valid escrow_funded payload: ingestion validates payloads before
+    // dispatch, so a void value would be rejected as malformed.
+    topic: [xdr.ScVal.scvSymbol(TOPIC), nativeToScVal(`DLV-${ledger}`, { type: 'string' })],
+    value: nativeToScVal({ amount: 100, asset: 'XLM', funded_by: 'GFUNDER1' }),
     inSuccessfulContractCall: true,
     pagingToken: `ev-${ledger}`,
   }) as unknown as StellarRpc.Api.EventResponse;
@@ -168,11 +172,28 @@ describe('Indexer RPC Chaos Tests (#326)', () => {
       ],
       intervalMs: 40,
       pageSize: 10,
+      validatePayloads: false,
     });
 
     // start() invokes runCycle() internally — timeout must be caught cleanly (no unhandledRejection)
     poller.start();
-    await new Promise((resolve) => setTimeout(resolve, 120));
+    const deadline = Date.now() + 10_000;
+    let lastProcessedLedger: number | undefined;
+    while (Date.now() < deadline) {
+      lastProcessedLedger = (await IndexerStatus.findOne({ network: NETWORK }).lean())
+        ?.lastProcessedLedger;
+      if (processed.length >= 2 && lastProcessedLedger === 105) break;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    // Wait for the retry cycle to land instead of a fixed sleep: under load
+    // 120ms is not always enough, and a late cycle would leak into the
+    // next test's checkpoint.
+    const deadline = Date.now() + 10_000;
+    const deadline = Date.now() + 2_000;
+    while (Date.now() < deadline) {
+      const checkpoint = await IndexerStatus.findOne({ network: NETWORK }).lean();
+      if (processed.length === 2 && checkpoint?.lastProcessedLedger === 105) break;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
     poller.stop();
 
     expect(processed).toEqual(['tx-101', 'tx-102']);
@@ -212,6 +233,7 @@ describe('Indexer RPC Chaos Tests (#326)', () => {
       ],
       intervalMs: 60_000,
       pageSize: 2,
+      validatePayloads: false,
     });
 
     await expect(poller.pollOnce()).rejects.toThrow(/ECONNRESET/);
@@ -281,6 +303,7 @@ describe('Indexer RPC Chaos Tests (#326)', () => {
       ],
       intervalMs: 60_000,
       pageSize: 10,
+      validatePayloads: false,
     });
 
     // Three consecutive failures trip the circuit breaker
