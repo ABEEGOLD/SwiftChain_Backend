@@ -183,6 +183,8 @@ interface EnvConfig {
   STELLAR_NETWORK_PASSPHRASE: string;
   /** Per-request HTTP timeout (ms) for Soroban RPC calls. Default: 10000 */
   SOROBAN_RPC_TIMEOUT_MS: number;
+  /** TTL (ms) for cached Soroban contract state entries. Default: 5000 */
+  SOROBAN_STATE_CACHE_TTL_MS: number;
   /** Optional at boot; endpoints that need it return 503. */
   SOROBAN_ESCROW_CONTRACT_ID?: string;
   SOROBAN_ESCROW_LOCK_FUNCTION: string;
@@ -191,6 +193,12 @@ interface EnvConfig {
   /** Escrow contract function invoked to refund funds. Default: refund_escrow */
   SOROBAN_ESCROW_REFUND_FUNCTION: string;
   STELLAR_BASE_FEE: number;
+  SOROBAN_FEE_MAX_STROOPS: number;
+  /** Maximum initial Soroban fee estimate in stroops. Default: 1000000 */
+  SOROBAN_FEE_MAX_STROOPS: number;
+  /** TTL for cached Soroban contract state reads. Default: 5000; 0 disables cache. */
+  SOROBAN_STATE_CACHE_TTL_MS: number;
+  STELLAR_TRANSACTION_TIMEOUT_SECONDS: number;
   /** Safety multiplier applied to Soroban fee estimates. Default: 2 */
   SOROBAN_FEE_SAFETY_MULTIPLIER: number;
   /** Upper bound (stroops) for Soroban fee estimates. Default: 1000000 */
@@ -581,6 +589,7 @@ const envSchema = z.object({
   ESCROW_BALANCE_CHECK_TIMEOUT_MS: z.coerce.number().int().min(100).max(30_000).default(2_000),
   STELLAR_NETWORK_PASSPHRASE: z.string().trim().default(''),
   SOROBAN_RPC_TIMEOUT_MS: z.coerce.number().int().min(1000).default(10000),
+  SOROBAN_STATE_CACHE_TTL_MS: z.coerce.number().int().min(0).max(300_000).default(5000),
   SOROBAN_ESCROW_CONTRACT_ID: z.string().trim().default(''),
   SOROBAN_ESCROW_LOCK_FUNCTION: z.string().trim().min(1).default('lock_escrow'),
   SOROBAN_ESCROW_RELEASE_FUNCTION: z.string().trim().min(1).default('release_escrow'),

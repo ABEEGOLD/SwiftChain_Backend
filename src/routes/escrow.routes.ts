@@ -4,7 +4,7 @@ import { escrowTimelineController } from '../controllers/escrowTimeline.controll
 import validate from '../middleware/validate';
 import requireRole from '../middleware/requireRole';
 import { requireIdempotencyKey } from '../middlewares/idempotency';
-import { escrowAttestationParamsSchema, fundEscrowBodySchema } from '../validators/escrowValidator';
+import { fundEscrowBodySchema, verifyEscrowParamsSchema } from '../validators/escrowValidator';
 import authenticate from '../middleware/authenticate';
 import { verifyEscrow } from '../controllers/escrowController';
 
@@ -18,6 +18,7 @@ import { verifyEscrow } from '../controllers/escrowController';
  *   GET  /api/v1/escrow/:id/verify             — versioned on-chain verification proof
  *   GET  /api/v1/escrow/delivery/:deliveryId  — escrow record for a delivery
  *   GET  /api/v1/escrow/contract/:contractId  — escrow record for a contract id
+ *   GET  /api/v1/escrow/contract/:contractId/verify — verify escrow against on-chain balance
  *   GET  /api/v1/escrow/:escrowId/verification — canonical verification DTO
  *   POST /api/v1/escrow/sync                  — manually trigger an escrow_funded indexer poll
  *   POST /api/v1/escrow/release               — release an escrow with distributed locking
@@ -192,6 +193,48 @@ router.post(
 );
 
 // Every escrow endpoint, including fund, requires a valid JWT.
+
+/**
+ * @openapi
+ * /v1/escrow/contract/{contractId}/verify:
+ *   get:
+ *     tags: [Escrow]
+ *     summary: Verify an escrow against its on-chain contract balance
+ *     description: |
+ *       Loads the escrow from MongoDB, resolves whether the funding asset is
+ *       native XLM or an issued asset, reads the matching Stellar Asset
+ *       Contract balance from Soroban RPC, and compares it with the stored
+ *       amount. Amounts are returned with explicit 7-decimal display values.
+ *       Unknown or incomplete asset metadata returns `verified: false` with a
+ *       reason instead of guessing a balance source.
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: contractId
+ *         required: true
+ *         schema:
+ *           type: string
+ *         description: Valid Soroban contract address (`C...`).
+ *     responses:
+ *       200:
+ *         description: Verification result (see `verified` and `reason`).
+ *       400:
+ *         description: Missing or invalid contract id.
+ *       401:
+ *         description: Missing or invalid JWT.
+ *       404:
+ *         description: Escrow not found for contract.
+ *       422:
+ *         description: Stored escrow has an invalid contract id or amount.
+ *       502:
+ *         description: Soroban RPC balance read failed.
+ */
+router.get(
+  '/contract/:contractId/verify',
+  validate({ params: verifyEscrowParamsSchema }),
+  escrowController.verify.bind(escrowController),
+);
 
 router.get('/delivery/:deliveryId', escrowController.getByDelivery.bind(escrowController));
 router.get('/contract/:contractId', escrowController.getByContract.bind(escrowController));

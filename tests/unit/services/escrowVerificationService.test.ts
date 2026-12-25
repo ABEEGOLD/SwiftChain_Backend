@@ -1,21 +1,25 @@
-/**
- * Unit tests for EscrowVerificationService (#346).
- *
- * Uses a real in-memory MongoDB instance for Escrow/EventLog/EventCorrelation
- * reads; only the optional Redis proof cache is replaced with an in-memory
- * fake so cache hit/miss/failure behaviour can be exercised deterministically.
- */
-
 import mongoose, { Types } from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
-import Escrow, { EscrowStatus } from '../../../src/models/Escrow';
-import EventLog from '../../../src/models/EventLog';
-import EventCorrelation from '../../../src/models/EventCorrelation';
+import { Address, nativeToScVal, xdr } from '@stellar/stellar-sdk';
 import {
   EscrowVerificationService,
-  ESCROW_VERIFICATION_CACHE_PREFIX,
-  ESCROW_VERIFICATION_DTO_VERSION,
+  SorobanEscrowBalanceReader,
+  assetAmountToStroops,
+  assetDisplayDecimals,
+  assetStroopsToDisplay,
+  amountToStroops,
+  displayToStroops,
+  formatAssetLabel,
+  formatDisplayAmount,
+  resolveEscrowAsset,
+  stroopsToDisplay,
+  type EscrowBalanceReader,
+  type ResolvedEscrowAsset,
 } from '../../../src/services/escrowVerificationService';
+import { createContractDataLedgerKey } from '../../../src/services/contractStateService';
+import type { ISorobanRpcClient } from '../../../src/services/providers/sorobanRpcClient';
+import Escrow, { EscrowStatus, type IEscrow } from '../../../src/models/Escrow';
+import AppError from '../../../src/utils/AppError';
 
 jest.mock('../../../src/config/logger', () => ({
   info: jest.fn(),
@@ -24,318 +28,412 @@ jest.mock('../../../src/config/logger', () => ({
   debug: jest.fn(),
 }));
 
-class FakeCache {
-  public readonly store = new Map<string, string>();
-  public readonly get = jest.fn(async (key: string) => this.store.get(key) ?? null);
-  public readonly set = jest.fn(async (key: string, value: string) => {
-    this.store.set(key, value);
-    return 'OK';
-  });
+const originalUsdcIssuer = process.env.USDC_ASSET_ISSUER;
+
+const ISSUER = 'GBRPYHIL2CI3FNQ4BXLFMNDLFJUNPU2HY3ZMFSHONUCEOASW7QC7OX2H';
+const OTHER_ISSUER = 'GA7QYNF7SOWQ3GLR2BGMZEHXAVIRZA4KVWLTJJFC7MGXUA74P7UJVSGZ';
+
+beforeAll(() => {
+  process.env.USDC_ASSET_ISSUER = ISSUER;
+});
+
+afterAll(() => {
+  if (originalUsdcIssuer === undefined) delete process.env.USDC_ASSET_ISSUER;
+  else process.env.USDC_ASSET_ISSUER = originalUsdcIssuer;
+});
+const ESCROW_CONTRACT_ID = 'CBQHNAXSI55GX2GN6D67GK7BHVPSLJUGZQEU7WJ5LKR5PNUCGLIMAO4K';
+const NATIVE_SAC_ID = 'CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC';
+const USDC_SAC_ID = 'CDGEB6EHEYGZ2OJ37R4NIQJYA2RCBDDLDXOOVC7VXWM6YFPW7AD2DHBM';
+
+class RecordingBalanceReader implements EscrowBalanceReader {
+  public readonly calls: Array<{ escrowContractId: string; asset: ResolvedEscrowAsset }> = [];
+
+  constructor(private readonly balance: bigint) {}
+
+  async readBalance(input: {
+    escrowContractId: string;
+    asset: ResolvedEscrowAsset;
+  }): Promise<bigint> {
+    this.calls.push(input);
+    return this.balance;
+  }
 }
 
-const ALL_STATUSES = Object.values(EscrowStatus);
+const fakeRpcClient = (entryValue?: unknown): ISorobanRpcClient =>
+  ({
+    getLedgerEntries: jest.fn().mockResolvedValue(
+      entryValue === undefined
+        ? { entries: [], latestLedger: 100 }
+        : {
+            entries: [
+              {
+                val: {
+                  contractData: () => ({ val: () => nativeToScVal(entryValue) }),
+                } as unknown as xdr.LedgerEntryData,
+              },
+            ],
+            latestLedger: 100,
+          },
+    ),
+  }) as unknown as ISorobanRpcClient;
+
+describe('escrowVerificationService helpers', () => {
+  it('uses documented 7-decimal stroop precision for conversions', () => {
+    expect(amountToStroops(25.0500001)).toBe(250_500_001n);
+    expect(amountToStroops(15.99)).toBe(159_900_000n);
+    expect(amountToStroops(0)).toBe(0n);
+    expect(stroopsToDisplay(250_500_001n)).toBe('25.0500001');
+    expect(stroopsToDisplay('159900000')).toBe('15.9900000');
+    expect(stroopsToDisplay('-1')).toBe('-0.0000001');
+    expect(displayToStroops('25.0500001')).toBe(250_500_001n);
+    expect(displayToStroops('15.99')).toBe(159_900_000n);
+    expect(assetDisplayDecimals({ type: 'native' })).toBe(7);
+    expect(assetDisplayDecimals({ type: 'issued' })).toBe(7);
+  });
+
+  it('rejects invalid amounts and over-precise display strings', () => {
+    expect(() => amountToStroops(-1)).toThrow(AppError);
+    expect(() => amountToStroops(Number.NaN)).toThrow(AppError);
+    expect(() => stroopsToDisplay('12.5')).toThrow(AppError);
+    expect(() => displayToStroops('1.12345678')).toThrow(AppError);
+    expect(() => displayToStroops('not-a-number')).toThrow(AppError);
+    expect(() => assetDisplayDecimals({ type: 'unknown' })).toThrow(AppError);
+  });
+
+  it('applies per-asset conversion helpers for native and issued assets', () => {
+    const native = resolveEscrowAsset({ code: 'xlm' });
+    const issued = resolveEscrowAsset({ code: 'usdc', issuer: ISSUER });
+
+    expect(assetAmountToStroops(native, 12.5)).toBe(125_000_000n);
+    expect(assetStroopsToDisplay(native, 125_000_000n)).toBe('12.5000000');
+    expect(assetAmountToStroops(issued, 15.99)).toBe(159_900_000n);
+    expect(assetStroopsToDisplay(issued, 159_900_000n)).toBe('15.9900000');
+    expect(formatAssetLabel(native)).toBe('XLM');
+    expect(formatAssetLabel(issued)).toBe(`USDC:${ISSUER}`);
+    expect(formatDisplayAmount(159_900_000n, issued)).toBe(
+      '15.9900000 USDC:GBRPYHIL2CI3FNQ4BXLFMNDLFJUNPU2HY3ZMFSHONUCEOASW7QC7OX2H',
+    );
+  });
+
+  describe('resolveEscrowAsset', () => {
+    it('resolves native XLM to the native SAC without an issuer', () => {
+      expect(resolveEscrowAsset({ code: 'XLM' })).toEqual({
+        type: 'native',
+        code: 'XLM',
+        supported: true,
+        sacContractId: NATIVE_SAC_ID,
+      });
+    });
+
+    it('resolves configured issued assets to their SAC', () => {
+      expect(resolveEscrowAsset({ code: 'usdc', issuer: ISSUER })).toEqual({
+        type: 'issued',
+        code: 'USDC',
+        issuer: ISSUER,
+        supported: true,
+        sacContractId: USDC_SAC_ID,
+      });
+    });
+
+    it('marks issued assets without issuer metadata as unknown', () => {
+      expect(resolveEscrowAsset({ code: 'USDC' })).toEqual({
+        type: 'unknown',
+        code: 'USDC',
+        supported: false,
+        reason: 'MISSING_ISSUER',
+      });
+    });
+
+    it('marks unconfigured assets as unknown', () => {
+      expect(resolveEscrowAsset({ code: 'FOO', issuer: OTHER_ISSUER })).toEqual({
+        type: 'unknown',
+        code: 'FOO',
+        issuer: OTHER_ISSUER,
+        supported: false,
+        reason: 'UNKNOWN_ASSET',
+      });
+    });
+
+    it('handles malformed codes, invalid issuers, and XLM with an issuer', () => {
+      expect(resolveEscrowAsset({ code: '' }).reason).toBe('MALFORMED_ASSET');
+      expect(resolveEscrowAsset({ code: 'USDC', issuer: 'not-an-issuer' })).toMatchObject({
+        type: 'unknown',
+        reason: 'INVALID_ISSUER',
+        supported: false,
+      });
+      expect(resolveEscrowAsset({ code: 'XLM', issuer: ISSUER })).toMatchObject({
+        type: 'unknown',
+        reason: 'UNEXPECTED_ISSUER',
+        supported: false,
+      });
+    });
+  });
+});
+
+describe('SorobanEscrowBalanceReader', () => {
+  it('reads the native SAC balance for native XLM', async () => {
+    const client = fakeRpcClient(250_500_001n);
+    const reader = new SorobanEscrowBalanceReader(client);
+
+    await expect(
+      reader.readBalance({
+        escrowContractId: ESCROW_CONTRACT_ID,
+        asset: resolveEscrowAsset({ code: 'XLM' }),
+      }),
+    ).resolves.toBe(250_500_001n);
+
+    const expectedKey = createContractDataLedgerKey(
+      NATIVE_SAC_ID,
+      xdr.ScVal.scvVec([xdr.ScVal.scvSymbol('Balance'), new Address(ESCROW_CONTRACT_ID).toScVal()]),
+    );
+    // The reader must target the native SAC for the escrow contract address.
+    expect(client.getLedgerEntries).toHaveBeenCalledTimes(1);
+    const passedKey = (client.getLedgerEntries as jest.Mock).mock.calls[0][0] as xdr.LedgerKey;
+    expect(passedKey.toXDR('base64')).toBe(expectedKey.toXDR('base64'));
+  });
+
+  it('reads the issued asset SAC balance for an issued asset', async () => {
+    const client = fakeRpcClient(159_900_000n);
+    const reader = new SorobanEscrowBalanceReader(client);
+
+    await expect(
+      reader.readBalance({
+        escrowContractId: ESCROW_CONTRACT_ID,
+        asset: resolveEscrowAsset({ code: 'USDC', issuer: ISSUER }),
+      }),
+    ).resolves.toBe(159_900_000n);
+    expect(client.getLedgerEntries).toHaveBeenCalledTimes(1);
+  });
+
+  it('treats a missing ledger entry as a zero balance', async () => {
+    const client = fakeRpcClient();
+    const reader = new SorobanEscrowBalanceReader(client);
+
+    await expect(
+      reader.readBalance({
+        escrowContractId: ESCROW_CONTRACT_ID,
+        asset: resolveEscrowAsset({ code: 'XLM' }),
+      }),
+    ).resolves.toBe(0n);
+  });
+
+  it('rejects unsupported balance representations and RPC failures', async () => {
+    const malformedReader = new SorobanEscrowBalanceReader(fakeRpcClient('not-a-number'));
+    await expect(
+      malformedReader.readBalance({
+        escrowContractId: ESCROW_CONTRACT_ID,
+        asset: resolveEscrowAsset({ code: 'XLM' }),
+      }),
+    ).rejects.toThrow(/could not be decoded|unsupported/);
+
+    const failingClient = {
+      getLedgerEntries: jest.fn().mockRejectedValue(new Error('offline')),
+    } as unknown as ISorobanRpcClient;
+    const failingReader = new SorobanEscrowBalanceReader(failingClient);
+    await expect(
+      failingReader.readBalance({
+        escrowContractId: ESCROW_CONTRACT_ID,
+        asset: resolveEscrowAsset({ code: 'XLM' }),
+      }),
+    ).rejects.toMatchObject({ statusCode: 502 });
+  });
+
+  it('rejects invalid escrow contract ids and unknown assets before RPC', async () => {
+    const client = fakeRpcClient(1n);
+    const reader = new SorobanEscrowBalanceReader(client);
+
+    await expect(
+      reader.readBalance({
+        escrowContractId: 'not-a-contract',
+        asset: resolveEscrowAsset({ code: 'XLM' }),
+      }),
+    ).rejects.toMatchObject({ statusCode: 422 });
+
+    await expect(
+      reader.readBalance({
+        escrowContractId: ESCROW_CONTRACT_ID,
+        asset: resolveEscrowAsset({ code: 'UNKNOWN' }),
+      }),
+    ).rejects.toMatchObject({ statusCode: 422 });
+    expect(client.getLedgerEntries).not.toHaveBeenCalled();
+  });
+});
 
 describe('EscrowVerificationService', () => {
   let mongod: MongoMemoryServer;
-  let cache: FakeCache;
-  let service: EscrowVerificationService;
 
   beforeAll(async () => {
     mongod = await MongoMemoryServer.create();
     await mongoose.connect(mongod.getUri());
-  }, 120_000);
-
-  beforeEach(() => {
-    cache = new FakeCache();
-    service = new EscrowVerificationService({ ttlSeconds: 45, cache });
-  });
-
-  afterEach(async () => {
-    await Promise.all([
-      Escrow.deleteMany({}),
-      EventLog.deleteMany({}),
-      EventCorrelation.deleteMany({}),
-    ]);
-    jest.clearAllMocks();
-  });
+  }, 60_000);
 
   afterAll(async () => {
     await mongoose.disconnect();
     await mongod.stop();
   }, 30_000);
 
-  const createEscrow = async (overrides: Record<string, unknown> = {}) =>
+  beforeEach(async () => {
+    await Escrow.deleteMany({});
+  });
+
+  const createEscrow = async (
+    overrides: Partial<{
+      contractId: string;
+      amount: number;
+      assetCode?: string;
+      asset?: string;
+      assetIssuer?: string;
+    }> = {},
+  ): Promise<IEscrow> =>
     Escrow.create({
       delivery: new Types.ObjectId(),
-      amount: 100,
-      assetCode: 'XLM',
-      status: EscrowStatus.PENDING,
-      ...overrides,
-    });
-
-  const createBackingEvent = async (
-    escrow: { _id: Types.ObjectId; delivery: Types.ObjectId; contractId?: string },
-    overrides: Record<string, unknown> = {},
-  ) =>
-    EventLog.create({
-      eventType: 'escrow',
-      transactionHash: `tx-${String(escrow._id)}`,
-      ledgerSequence: 1234,
-      contractId: escrow.contractId,
-      eventData: { deliveryId: String(escrow.delivery) },
-      status: 'processed',
-      processedAt: new Date('2026-12-01T10:00:00.000Z'),
-      ...overrides,
-    });
-
-  it.each(ALL_STATUSES)(
-    'returns a verified versioned proof for escrow state %s with EventLog backing',
-    async (status) => {
-      const contractId = `CVERIFY${status.toUpperCase()}123456`;
-      const escrow = await createEscrow({
-        status,
-        contractId,
-        transactions: [
-          {
-            hash: `tx-verify-${status}`,
-            type: 'fund',
-            ledger: 700,
-            recordedAt: new Date('2026-11-30T09:00:00.000Z'),
-          },
-        ],
-      });
-      const event = await createBackingEvent(escrow, {
-        transactionHash: `tx-verify-${status}`,
-        ledgerSequence: 777,
-        processedAt: new Date('2026-12-01T10:00:00.000Z'),
-        eventData: { deliveryId: String(escrow.delivery), escrowId: String(escrow._id) },
-      });
-
-      const proof = await service.getVerificationProof(String(escrow._id));
-
-      expect(proof).toMatchObject({
-        schemaVersion: ESCROW_VERIFICATION_DTO_VERSION,
-        dtoVersion: ESCROW_VERIFICATION_DTO_VERSION,
-        escrowId: String(escrow._id),
-        deliveryId: String(escrow.delivery),
-        contractId,
-        status,
-        verified: true,
-        verificationStatus: 'verified',
-        ledgerSequence: 777,
-        transactionHash: `tx-verify-${status}`,
-        transactionHashes: [`tx-verify-${status}`],
-        confirmedAt: '2026-12-01T10:00:00.000Z',
-        confirmationCount: 1,
-        cached: false,
-      });
-      expect(proof.transactions).toEqual([
-        {
-          transactionHash: `tx-verify-${status}`,
-          type: 'fund',
-          eventType: 'escrow',
-          ledgerSequence: 777,
-          confirmedAt: '2026-12-01T10:00:00.000Z',
-          eventLogId: String(event._id),
-        },
-      ]);
-    },
-  );
-
-  it('flags a pending escrow without EventLog backing as unverified', async () => {
-    const escrow = await createEscrow({ status: EscrowStatus.PENDING });
-
-    const proof = await service.getVerificationProof(String(escrow._id));
-
-    expect(proof).toMatchObject({
-      status: EscrowStatus.PENDING,
-      verified: false,
-      verificationStatus: 'unverified',
-      ledgerSequence: null,
-      transactionHash: null,
-      transactionHashes: [],
-      confirmedAt: null,
-      confirmationCount: 0,
-      transactions: [],
-    });
-  });
-
-  it('does not verify a state whose recorded tx has no matching EventLog', async () => {
-    const escrow = await createEscrow({
-      status: EscrowStatus.RELEASED,
-      contractId: 'CUNVERIFIED12345',
-      transactions: [
-        { hash: 'tx-not-indexed', type: 'release', ledger: 10, recordedAt: new Date() },
-      ],
-    });
-
-    const proof = await service.getVerificationProof(String(escrow._id));
-
-    expect(proof.verified).toBe(false);
-    expect(proof.verificationStatus).toBe('unverified');
-    expect(proof.confirmationCount).toBe(0);
-  });
-
-  it('aggregates multiple confirmed transactions and picks the latest proof', async () => {
-    const escrow = await createEscrow({
-      status: EscrowStatus.RELEASED,
-      contractId: 'CMULTI12345',
-      delivery: new Types.ObjectId(),
-      transactions: [
-        { hash: 'tx-fund', type: 'fund', ledger: 100, recordedAt: new Date() },
-        { hash: 'tx-release', type: 'release', ledger: 200, recordedAt: new Date() },
-      ],
-    });
-    await EventLog.create([
-      {
-        eventType: 'escrow',
-        transactionHash: 'tx-fund',
-        ledgerSequence: 105,
-        contractId: escrow.contractId,
-        eventData: { escrowId: String(escrow._id) },
-        status: 'processed',
-        processedAt: new Date('2026-12-01T10:00:00.000Z'),
-      },
-      {
-        eventType: 'escrow',
-        transactionHash: 'tx-release',
-        ledgerSequence: 205,
-        contractId: escrow.contractId,
-        eventData: { escrowId: String(escrow._id) },
-        status: 'processed',
-        processedAt: new Date('2026-12-02T10:00:00.000Z'),
-      },
-    ]);
-
-    const proof = await service.getVerificationProof(String(escrow._id));
-
-    expect(proof.verified).toBe(true);
-    expect(proof.confirmationCount).toBe(2);
-    expect(proof.transactionHashes).toEqual(['tx-fund', 'tx-release']);
-    expect(proof.transactionHash).toBe('tx-release');
-    expect(proof.ledgerSequence).toBe(205);
-    expect(proof.confirmedAt).toBe('2026-12-02T10:00:00.000Z');
-  });
-
-  it('derives proof through EventCorrelation links', async () => {
-    const escrow = await createEscrow({ status: EscrowStatus.LOCKED, contractId: 'CCORR12345' });
-    const log = await EventLog.create({
-      eventType: 'escrow',
-      transactionHash: 'tx-correlated',
-      ledgerSequence: 500,
-      status: 'processed',
-      processedAt: new Date('2026-12-03T00:00:00.000Z'),
-      eventData: {},
-    });
-    await EventCorrelation.create({
-      contractId: escrow.contractId,
-      transactionHash: 'tx-correlated',
-      ledgerSequence: 500,
-      eventType: 'escrow',
-      eventLogId: log._id,
-      entityType: 'escrow',
-      entityId: String(escrow._id),
-    });
-
-    const proof = await service.getVerificationProof(String(escrow._id));
-
-    expect(proof.verified).toBe(true);
-    expect(proof.transactionHashes).toEqual(['tx-correlated']);
-    expect(proof.ledgerSequence).toBe(500);
-  });
-
-  it('resolves an escrow by contract id', async () => {
-    const escrow = await createEscrow({
+      contractId: overrides.contractId ?? ESCROW_CONTRACT_ID,
+      amount: overrides.amount ?? 25.0500001,
+      assetCode: 'assetCode' in overrides ? overrides.assetCode : 'XLM',
+      ...('asset' in overrides ? { asset: overrides.asset } : {}),
+      ...(overrides.assetIssuer ? { assetIssuer: overrides.assetIssuer } : {}),
       status: EscrowStatus.LOCKED,
-      contractId: 'CBYCONTRACT12345',
-      transactions: [{ hash: 'tx-by-contract', type: 'fund', recordedAt: new Date() }],
     });
-    await createBackingEvent(escrow, { transactionHash: 'tx-by-contract' });
 
-    const proof = await service.getVerificationProof('CBYCONTRACT12345');
+  it('verifies a native XLM escrow with stroop-accurate display values', async () => {
+    const escrow = await createEscrow({ amount: 25.0500001 });
+    const reader = new RecordingBalanceReader(250_500_001n);
+    const service = new EscrowVerificationService({ balanceReader: reader });
 
-    expect(proof.escrowId).toBe(String(escrow._id));
-    expect(proof.verified).toBe(true);
+    const result = await service.verifyByContractId(ESCROW_CONTRACT_ID);
+
+    expect(result.verified).toBe(true);
+    expect(result.reason).toBeUndefined();
+    expect(result.asset).toMatchObject({
+      type: 'native',
+      code: 'XLM',
+      supported: true,
+      sacContractId: NATIVE_SAC_ID,
+    });
+    expect(result.stored).toEqual({
+      amount: 25.0500001,
+      stroops: '250500001',
+      display: '25.0500001',
+    });
+    expect(result.onChain).toEqual({
+      stroops: '250500001',
+      display: '25.0500001',
+    });
+    expect(result.difference).toEqual({ stroops: '0', display: '0.0000000' });
+    expect(result.display).toBe('25.0500001 XLM');
+    expect(result.escrowId).toBe(String(escrow._id));
+    expect(reader.calls).toHaveLength(1);
+    expect(reader.calls[0].escrowContractId).toBe(ESCROW_CONTRACT_ID);
   });
 
-  it('caches verified payloads and serves subsequent reads from cache', async () => {
+  it('verifies an issued asset escrow against the issued asset SAC', async () => {
     const escrow = await createEscrow({
-      status: EscrowStatus.LOCKED,
-      contractId: 'CCACHE12345',
-      transactions: [{ hash: 'tx-cache', type: 'fund', recordedAt: new Date() }],
+      amount: 15.99,
+      assetCode: 'USDC',
+      assetIssuer: ISSUER,
     });
-    await createBackingEvent(escrow, { transactionHash: 'tx-cache' });
+    const reader = new RecordingBalanceReader(159_900_000n);
+    const service = new EscrowVerificationService({ balanceReader: reader });
 
-    const first = await service.getVerificationProof(String(escrow._id));
-    expect(first.cached).toBe(false);
-    expect(cache.set).toHaveBeenCalledWith(
-      `${ESCROW_VERIFICATION_CACHE_PREFIX}:${String(escrow._id)}`,
-      expect.any(String),
-      'EX',
-      45,
+    const result = await service.verifyByContractId(ESCROW_CONTRACT_ID);
+
+    expect(result.verified).toBe(true);
+    expect(result.asset).toMatchObject({
+      type: 'issued',
+      code: 'USDC',
+      issuer: ISSUER,
+      supported: true,
+      sacContractId: USDC_SAC_ID,
+    });
+    expect(result.stored.display).toBe('15.9900000');
+    expect(result.onChain?.display).toBe('15.9900000');
+    expect(result.display).toBe(
+      '15.9900000 USDC:GBRPYHIL2CI3FNQ4BXLFMNDLFJUNPU2HY3ZMFSHONUCEOASW7QC7OX2H',
     );
-
-    const second = await service.getVerificationProof(String(escrow._id));
-    expect(second.cached).toBe(true);
-    expect(second.verified).toBe(true);
-    expect(cache.get).toHaveBeenCalledTimes(2);
+    expect(result.escrowId).toBe(String(escrow._id));
+    expect(reader.calls[0].asset.sacContractId).toBe(USDC_SAC_ID);
   });
 
-  it('does not cache unverified payloads', async () => {
-    const escrow = await createEscrow({ status: EscrowStatus.PENDING });
+  it('reports a balance mismatch with the signed stroop difference', async () => {
+    await createEscrow({ amount: 10 });
+    const reader = new RecordingBalanceReader(99_999_999n);
+    const service = new EscrowVerificationService({ balanceReader: reader });
 
-    await service.getVerificationProof(String(escrow._id));
+    const result = await service.verifyByContractId(ESCROW_CONTRACT_ID);
 
-    expect(cache.set).not.toHaveBeenCalled();
-    expect(cache.store.size).toBe(0);
+    expect(result.verified).toBe(false);
+    expect(result.reason).toBe('BALANCE_MISMATCH');
+    expect(result.difference).toEqual({ stroops: '1', display: '0.0000001' });
   });
 
-  it('ignores corrupted or stale cached DTOs and rebuilds the proof', async () => {
-    const escrow = await createEscrow({
-      status: EscrowStatus.REFUNDED,
-      contractId: 'CSTALE12345',
-      transactions: [{ hash: 'tx-stale', type: 'refund', recordedAt: new Date() }],
+  it('returns an unverified result for an unknown asset without reading the chain', async () => {
+    await createEscrow({ amount: 10, assetCode: 'FOO', assetIssuer: OTHER_ISSUER });
+    const reader = new RecordingBalanceReader(0n);
+    const service = new EscrowVerificationService({ balanceReader: reader });
+
+    const result = await service.verifyByContractId(ESCROW_CONTRACT_ID);
+
+    expect(result.verified).toBe(false);
+    expect(result.reason).toBe('UNKNOWN_ASSET');
+    expect(result.asset).toMatchObject({
+      type: 'unknown',
+      code: 'FOO',
+      issuer: OTHER_ISSUER,
+      supported: false,
     });
-    await createBackingEvent(escrow, { transactionHash: 'tx-stale' });
-    const key = `${ESCROW_VERIFICATION_CACHE_PREFIX}:${String(escrow._id)}`;
-    cache.store.set(key, JSON.stringify({ schemaVersion: '0.1', verified: true }));
-
-    const proof = await service.getVerificationProof(String(escrow._id));
-
-    expect(proof.cached).toBe(false);
-    expect(proof.verified).toBe(true);
-    expect(cache.set).toHaveBeenCalledTimes(1);
+    expect(result.onChain).toBeNull();
+    expect(result.difference).toBeNull();
+    expect(result.display).toBe(`10.0000000 FOO:${OTHER_ISSUER}`);
+    expect(reader.calls).toHaveLength(0);
   });
 
-  it('degrades gracefully when the cache throws', async () => {
-    const escrow = await createEscrow({
-      status: EscrowStatus.DISPUTED,
-      contractId: 'CBROKEN12345',
-      transactions: [{ hash: 'tx-broken', type: 'fund', recordedAt: new Date() }],
-    });
-    await createBackingEvent(escrow, { transactionHash: 'tx-broken' });
-    const brokenCache = {
-      get: jest.fn().mockRejectedValue(new Error('redis down')),
-      set: jest.fn().mockRejectedValue(new Error('redis down')),
-    };
-    const resilient = new EscrowVerificationService({ ttlSeconds: 10, cache: brokenCache });
+  it('returns an unverified result when issued asset issuer metadata is missing', async () => {
+    await createEscrow({ amount: 15.99, assetCode: 'USDC' });
+    const reader = new RecordingBalanceReader(0n);
+    const service = new EscrowVerificationService({ balanceReader: reader });
 
-    const proof = await resilient.getVerificationProof(String(escrow._id));
+    const result = await service.verifyByContractId(ESCROW_CONTRACT_ID);
 
-    expect(proof.verified).toBe(true);
-    expect(proof.cached).toBe(false);
+    expect(result.verified).toBe(false);
+    expect(result.reason).toBe('MISSING_ISSUER');
+    expect(result.onChain).toBeNull();
+    expect(result.display).toBe('15.9900000 USDC');
+    expect(reader.calls).toHaveLength(0);
   });
 
-  it('throws 400 for a malformed id and 404 when the escrow does not exist', async () => {
-    await expect(service.getVerificationProof('not-an-object-id')).rejects.toMatchObject({
-      statusCode: 400,
+  it('supports legacy escrow documents that store the code in `asset`', async () => {
+    await Escrow.create({
+      delivery: new Types.ObjectId(),
+      contractId: ESCROW_CONTRACT_ID,
+      amount: 5,
+      asset: 'XLM',
+      status: EscrowStatus.LOCKED,
     });
-    await expect(service.getVerificationProof('   ')).rejects.toMatchObject({ statusCode: 400 });
-    await expect(
-      service.getVerificationProof(new Types.ObjectId().toHexString()),
-    ).rejects.toMatchObject({ statusCode: 404 });
-    await expect(service.getVerificationProof('CMISSING12345')).rejects.toMatchObject({
+    const reader = new RecordingBalanceReader(50_000_000n);
+    const service = new EscrowVerificationService({ balanceReader: reader });
+
+    const result = await service.verifyByContractId(ESCROW_CONTRACT_ID);
+
+    expect(result.verified).toBe(true);
+    expect(result.asset.code).toBe('XLM');
+    expect(result.display).toBe('5.0000000 XLM');
+  });
+
+  it('throws a 404 when no escrow exists for the contract', async () => {
+    const service = new EscrowVerificationService({
+      balanceReader: new RecordingBalanceReader(0n),
+    });
+
+    await expect(service.verifyByContractId(ESCROW_CONTRACT_ID)).rejects.toMatchObject({
       statusCode: 404,
     });
+  });
+
+  it('throws a 400 for an empty contract id', async () => {
+    const service = new EscrowVerificationService({
+      balanceReader: new RecordingBalanceReader(0n),
+    });
+
+    await expect(service.verifyByContractId('   ')).rejects.toMatchObject({ statusCode: 400 });
   });
 });

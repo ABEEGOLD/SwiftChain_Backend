@@ -1,11 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import httpStatus from 'http-status-codes';
 import { escrowService } from '../services/escrow.service';
-import {
-  escrowVerificationService,
-  type EscrowVerificationRequester,
-} from '../services/escrowStatusVerificationService';
-import { eventProofVerificationService } from '../services/escrowVerificationService';
+import { escrowVerificationService } from '../services/escrowVerificationService';
 import { syncEscrowFundedEvents } from '../indexer/escrowHandlers';
 import { AppError } from '../utils/AppError';
 import { sendSuccess } from '../utils/responseWrapper';
@@ -81,22 +77,20 @@ export class EscrowController {
   }
 
   /**
-   * Return a signed, tamper-evident snapshot of the escrow's persisted status.
+   * Verify a stored escrow against its on-chain contract balance.
    *
-   * The response is the canonical attestation envelope
-   * `{ payload, digest, signature, algorithm, publicKeyFingerprint }`; callers
-   * can verify it independently with the exported verification helper or by
-   * recomputing the documented canonical digest.
+   * Supports native XLM and issued assets. The response includes normalized
+   * display values with 7-decimal stroop precision.
    *
-   * @route GET /api/v1/escrow/:id/attestation
+   * @route GET /api/v1/escrow/contract/:contractId/verify
    */
-  async getAttestation(req: Request, res: Response, next: NextFunction): Promise<void> {
+  async verify(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
-      const attestation = await attestationService.getEscrowStatusAttestation(req.params.id);
+      const result = await escrowVerificationService.verifyByContractId(req.params.contractId);
       sendSuccess(
         res,
-        attestation,
-        'Escrow status attestation generated successfully',
+        result,
+        result.verified ? 'Escrow verified successfully' : 'Escrow verification completed',
         httpStatus.OK,
       );
     } catch (error) {
