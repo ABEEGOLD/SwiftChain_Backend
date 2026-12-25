@@ -58,10 +58,41 @@ export class QrTokenValidationError extends Error {
   }
 }
 
+export const QR_TOKEN_TTL_DEFAULT_SECONDS = 1800;
+export const QR_TOKEN_TTL_MIN_SECONDS = 1;
+export const QR_TOKEN_TTL_MAX_SECONDS = 86400;
+
+/**
+ * QR token TTL in seconds (issue #380 expiry policy).
+ *
+ * A runtime `QR_TOKEN_TTL_SECONDS` override is parsed strictly: blank means
+ * the default, and only decimal digits are accepted, so spellings Number()
+ * would otherwise coerce into range ("1.5", "-5", "0x10") are rejected.
+ * When the variable is unset entirely, the validated config value applies
+ * (see `src/config/env.ts`, which enforces the same bounds at boot).
+ */
 export function getQrTokenTtlSeconds(): number {
-  const ttl = Number(process.env.QR_TOKEN_TTL_SECONDS ?? env.QR_TOKEN_TTL_SECONDS ?? 1800);
-  if (!Number.isInteger(ttl) || ttl < 1 || ttl > 86400) {
-    throw new Error('QR_TOKEN_TTL_SECONDS must be an integer between 1 and 86400');
+  const raw = process.env.QR_TOKEN_TTL_SECONDS;
+  if (raw === undefined) {
+    const configured = env.QR_TOKEN_TTL_SECONDS ?? QR_TOKEN_TTL_DEFAULT_SECONDS;
+    if (
+      !Number.isInteger(configured) ||
+      configured < QR_TOKEN_TTL_MIN_SECONDS ||
+      configured > QR_TOKEN_TTL_MAX_SECONDS
+    ) {
+      throw new Error(
+        `QR_TOKEN_TTL_SECONDS must be an integer between ${QR_TOKEN_TTL_MIN_SECONDS} and ${QR_TOKEN_TTL_MAX_SECONDS}`,
+      );
+    }
+    return configured;
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) return QR_TOKEN_TTL_DEFAULT_SECONDS;
+  const ttl = /^\d+$/.test(trimmed) ? Number(trimmed) : NaN;
+  if (!Number.isInteger(ttl) || ttl < QR_TOKEN_TTL_MIN_SECONDS || ttl > QR_TOKEN_TTL_MAX_SECONDS) {
+    throw new Error(
+      `QR_TOKEN_TTL_SECONDS must be an integer between ${QR_TOKEN_TTL_MIN_SECONDS} and ${QR_TOKEN_TTL_MAX_SECONDS}`,
+    );
   }
   return ttl;
 }
@@ -138,7 +169,7 @@ function parseUtcRfc3339(value: unknown, fieldName: string): number {
   return parsed;
 }
 
-function verifyV2Token(token: string): VerifiedQrToken {
+function verifyV2Token(token: string, now: number): VerifiedQrToken {
   const parts = token.split('.');
   if (parts.length !== 2 || !parts[0] || !parts[1]) {
     throw new QrTokenValidationError('Invalid QR token format', 'malformed');
@@ -201,7 +232,6 @@ function verifyV2Token(token: string): VerifiedQrToken {
     throw new QrTokenValidationError('Invalid QR token signature', 'forged');
   }
 
-  const now = Date.now();
   if (issuedAtMs > now + MAX_ISSUED_AT_FUTURE_SKEW_MS) {
     throw new QrTokenValidationError('QR token issuedAt is in the future', 'malformed');
   }
@@ -220,7 +250,7 @@ function verifyV2Token(token: string): VerifiedQrToken {
   };
 }
 
-function verifyV1Token(token: string): VerifiedQrToken {
+function verifyV1Token(token: string, now: number): VerifiedQrToken {
   if (!isQrV1Allowed()) {
     throw new QrTokenValidationError('Legacy v1 QR tokens are disabled', 'v1_disabled');
   }
@@ -256,16 +286,17 @@ function verifyV1Token(token: string): VerifiedQrToken {
     !decoded.deliveryId ||
     typeof decoded.expiresAt !== 'number' ||
     !Number.isFinite(decoded.expiresAt) ||
+    decoded.expiresAt <= 0 ||
     typeof decoded.nonce !== 'string' ||
-    typeof decoded.signature !== 'string'
+    !decoded.nonce ||
+    typeof decoded.signature !== 'string' ||
+    !/^[0-9a-f]{64}$/i.test(decoded.signature)
   ) {
     throw new QrTokenValidationError('Invalid QR token format', 'malformed');
   }
 
-  if (Date.now() >= decoded.expiresAt) {
-    throw new QrTokenValidationError('QR token has expired', 'expired');
-  }
-
+  // Signature first (#380): a forged token learns nothing about expiry.
+  // A token is valid strictly before its expiry instant (now < expiresAt).
   const payload = `${decoded.deliveryId}:${decoded.expiresAt}:${decoded.nonce}`;
   const expected = crypto.createHmac('sha256', getQrTokenSecret()).update(payload).digest('hex');
   const actualBuffer = Buffer.from(decoded.signature, 'hex');
@@ -275,6 +306,10 @@ function verifyV1Token(token: string): VerifiedQrToken {
     !crypto.timingSafeEqual(actualBuffer, expectedBuffer)
   ) {
     throw new QrTokenValidationError('Invalid QR token signature', 'forged');
+  }
+
+  if (now >= decoded.expiresAt) {
+    throw new QrTokenValidationError('QR token has expired', 'expired');
   }
 
   logger.warn('qr_v1_legacy_used', {
@@ -294,17 +329,62 @@ function verifyV1Token(token: string): VerifiedQrToken {
 }
 
 /**
- * Verify a versioned handoff QR token, routing v2 (`<payload>.<sig>`) and
- * legacy v1 HMAC tokens through their respective validation paths.
+ * Verify the JSON v2 encoding issued by src/utils/qrToken.generateQrToken
+ * (#378): base64url({ deliveryId, expiresAt, nonce, signature, version: 2 })
+ * with signature = HMAC over `v2:${deliveryId}:${expiresAt}:${nonce}`.
+ * Tokens generated for deliveries use this encoding, so handoff verification
+ * must accept it alongside the contract-linked v2 encoding above.
  */
-export function verifyQrToken(token: string): VerifiedQrToken {
+function verifyJsonV2Token(decoded: Record<string, unknown>): VerifiedQrToken {
+  if (
+    typeof decoded.deliveryId !== 'string' ||
+    !decoded.deliveryId ||
+    typeof decoded.expiresAt !== 'number' ||
+    !Number.isFinite(decoded.expiresAt) ||
+    typeof decoded.nonce !== 'string' ||
+    !decoded.nonce ||
+    typeof decoded.signature !== 'string'
+  ) {
+    throw new QrTokenValidationError('Invalid QR token format', 'malformed');
+  }
+
+  const payload = `v2:${decoded.deliveryId}:${decoded.expiresAt}:${decoded.nonce}`;
+  const expected = crypto.createHmac('sha256', getQrTokenSecret()).update(payload).digest('hex');
+  const actualBuffer = Buffer.from(decoded.signature, 'hex');
+  const expectedBuffer = Buffer.from(expected, 'hex');
+  if (
+    actualBuffer.length !== expectedBuffer.length ||
+    !crypto.timingSafeEqual(actualBuffer, expectedBuffer)
+  ) {
+    throw new QrTokenValidationError('Invalid QR token signature', 'forged');
+  }
+
+  if (Date.now() >= decoded.expiresAt) {
+    throw new QrTokenValidationError('QR token has expired', 'expired');
+  }
+
+  return {
+    deliveryId: decoded.deliveryId,
+    expiresAt: decoded.expiresAt,
+    version: 2,
+    legacy: false,
+    nonce: decoded.nonce,
+  };
+}
+
+/**
+ * Verify a versioned handoff QR token, routing contract-linked v2
+ * (`<payload>.<sig>`), JSON v2 (`version: 2`, #378) and legacy v1 HMAC
+ * tokens through their respective validation paths.
+ */
+export function verifyQrToken(token: string, now = Date.now()): VerifiedQrToken {
   if (typeof token !== 'string' || !token.trim()) {
     throw new QrTokenValidationError('Invalid QR token format', 'malformed');
   }
   if (token.includes('.')) {
-    return verifyV2Token(token);
+    return verifyV2Token(token, now);
   }
-  return verifyV1Token(token);
+  return verifyV1Token(token, now);
 }
 
 /**

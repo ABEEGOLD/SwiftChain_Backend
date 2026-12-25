@@ -18,6 +18,7 @@ import auditService, { HandoffAuditOutcome } from './auditService';
 import { notificationService } from './notificationService';
 import { webhookService } from './webhookService';
 import { emitHandoffEvent } from '../sockets/connectionHandler';
+import deliveryQrService from './deliveryQrService';
 import prometheusMetricsService, { ProofVerificationOutcome } from './prometheusMetricsService';
 
 export interface VerifyHandoffInput {
@@ -155,6 +156,43 @@ export class HandoffService {
       throw new AppError('QR token does not belong to this delivery', StatusCodes.BAD_REQUEST);
     }
 
+    // #377 anti-replay: atomically claim the token nonce before marking the
+    // delivery used. A replayed/revoked token is rejected (409) and
+    // audit-logged inside claimHandoffToken; still emit main's failure
+    // notification and record upstream's proof-verification metric (the
+    // claim intercepts replays before the reused check below) so
+    // subscribers and metrics see the rejected attempt.
+    try {
+      await deliveryQrService.claimHandoffToken(token, deliveryId, { device, ip, actorId });
+    } catch (error) {
+      const isConflict = error instanceof AppError && error.statusCode === StatusCodes.CONFLICT;
+      prometheusMetricsService.recordHandoffVerification(
+        isConflict
+          ? 'reused'
+          : error instanceof Error && error.message.includes('expired')
+            ? 'expired'
+            : 'network-failure',
+        tokenLifetimeSeconds,
+      );
+      try {
+        const failedDelivery = await Delivery.findById(deliveryId);
+        if (failedDelivery) {
+          await this.notifyFailure(
+            failedDelivery,
+            error instanceof Error ? error.message : 'QR token is already used',
+          );
+        }
+      } catch {
+        // Notification failures must never replace the verification outcome.
+      }
+      // Preserve main's HTTP contract for replayed tokens; the claim
+      // service's own message distinguishes revocation for direct callers.
+      if (isConflict) {
+        throw new AppError('QR token is expired or already used', StatusCodes.CONFLICT);
+      }
+      throw error;
+    }
+
     let delivery: IDelivery | null;
     try {
       delivery = await Delivery.findOneAndUpdate(
@@ -163,7 +201,8 @@ export class HandoffService {
           status: DeliveryStatus.IN_PROGRESS,
           handoffTokenHash: hashQrToken(token),
           handoffTokenExpiresAt: { $gt: new Date() },
-          handoffTokenUsedAt: { $exists: false },
+          // #380: regeneration may clear usedAt to null as well as unset it.
+          $or: [{ handoffTokenUsedAt: { $exists: false } }, { handoffTokenUsedAt: null }],
         },
         { $set: { handoffTokenUsedAt: new Date() } },
         { new: true, runValidators: true },
@@ -218,6 +257,38 @@ export class HandoffService {
       tokenVersion: decoded.version,
       legacy: decoded.legacy,
     };
+  }
+
+  /**
+   * Emit main's success notifications for a verification performed by
+   * another authority (the #376 handoffTokenService lifecycle). Returns
+   * the proof/verification references for the response, or null when the
+   * delivery no longer exists. Audit is the caller's responsibility.
+   */
+  async notifyHandoffVerified(
+    deliveryId: string,
+  ): Promise<{ proofReference: string; verificationReference: string } | null> {
+    if (!Types.ObjectId.isValid(deliveryId)) return null;
+    const delivery = await Delivery.findById(deliveryId).select(
+      '+handoffTokenHash +handoffTokenUsedAt',
+    );
+    if (!delivery) return null;
+    const proofReference =
+      delivery.proofOfDelivery?.contentHash ??
+      delivery.proofOfDelivery?.imageUrl ??
+      delivery.handoffTokenHash ??
+      deliveryId;
+    const verificationReference =
+      delivery.handoffTokenUsedAt?.toISOString() ?? new Date().toISOString();
+    await this.notifySuccess(delivery, proofReference, verificationReference);
+    return { proofReference, verificationReference };
+  }
+
+  /** Emit main's failure notifications; audit is the caller's responsibility. */
+  async notifyHandoffFailed(deliveryId: string, reason: string): Promise<void> {
+    if (!Types.ObjectId.isValid(deliveryId)) return;
+    const delivery = await Delivery.findById(deliveryId).select('+handoffTokenHash');
+    if (delivery) await this.notifyFailure(delivery, reason);
   }
 
   /**

@@ -21,6 +21,8 @@ import env from '../config/env';
 import { createCircuitBreaker, fireWithBreaker } from '../utils/circuitBreaker';
 import type { ISorobanRpcClient } from './providers/sorobanRpcClient';
 import { defaultSorobanRpcClient } from './providers/adapters';
+// Aliased: this module also exports the classic-payment EscrowTransactionBuilder
+// (#333, below), while the imported one builds Soroban contract invocations.
 import { EscrowTransactionBuilder as SorobanEscrowTransactionBuilder } from './escrowTransactionBuilder';
 
 /** Input accepted by {@link TransactionService.buildEscrowLockXdr}. */
@@ -276,9 +278,11 @@ export interface SequenceRetryResult<T> {
 }
 
 /**
- * Pure, deterministic Stellar transaction builder for escrow lifecycle
- * operations (`buildFund`, `buildRelease`, `buildRefund`), signature assembly
- * & verification, and `tx_bad_seq` retry handling (#333).
+ * Pure, deterministic classic-payment Stellar transaction builder for escrow
+ * lifecycle operations (`buildFund`, `buildRelease`, `buildRefund`), signature
+ * assembly & verification, and `tx_bad_seq` retry handling (#333). Distinct
+ * from the Soroban contract-invocation builder in `./escrowTransactionBuilder`
+ * (imported above as `SorobanEscrowTransactionBuilder`).
  */
 export class EscrowTransactionBuilder {
   private readonly networkPassphrase: string;

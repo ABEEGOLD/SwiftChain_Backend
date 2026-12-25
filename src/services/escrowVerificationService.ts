@@ -10,10 +10,19 @@ import {
 import { escrowRepository, EscrowRepository } from '../repositories/EscrowRepository';
 import { deliveryRepository, DeliveryRepository } from '../repositories/DeliveryRepository';
 import type { IDelivery } from '../models/Delivery';
+import {
+  indexerStatusRepository,
+  IndexerStatusRepository,
+} from '../repositories/IndexerStatusRepository';
 import type { ISorobanRpcClient } from './providers/sorobanRpcClient';
 import { defaultSorobanRpcClient } from './providers/adapters';
+import { stellarConfig } from '../config/stellar';
 import env from '../config/env';
 import AppError from '../utils/AppError';
+import prometheusMetricsService from './prometheusMetricsService';
+import { verificationFailureError } from './verificationFailure';
+import { webhookService } from './webhookService';
+import { WebhookEvent } from '../models/WebhookSubscription';
 
 export interface EscrowVerificationRequester {
   id: string;
@@ -31,12 +40,14 @@ export class EscrowVerificationService {
   constructor(
     private readonly escrows: EscrowRepository = escrowRepository,
     private readonly deliveries: DeliveryRepository = deliveryRepository,
+    private readonly indexerStatuses: IndexerStatusRepository = indexerStatusRepository,
     private readonly rpcClient: Pick<
       ISorobanRpcClient,
       'getLatestLedger'
     > = defaultSorobanRpcClient,
     private readonly signingSecret: string = env.ESCROW_VERIFICATION_SIGNING_SECRET,
     private readonly now: () => Date = (): Date => new Date(),
+    private readonly webhooks: WebhookService = webhookService,
   ) {}
 
   async getByEscrowId(
@@ -73,6 +84,12 @@ export class EscrowVerificationService {
     return this.getForEscrow(escrow, requester);
   }
 
+  async listBySchemaVersion(schemaVersion?: string): Promise<IEscrow[]> {
+    return schemaVersion
+      ? this.escrows.findBySchemaVersion(schemaVersion, { sort: { updatedAt: -1 }, limit: 100 })
+      : this.escrows.findNeedingReverification({ sort: { updatedAt: -1 }, limit: 100 });
+  }
+
   /** Build a signed timeline snapshot from a ledger already read by the indexer. */
   async createSnapshot(input: VerificationSnapshotInput): Promise<EscrowVerificationResponse> {
     if (!Number.isSafeInteger(input.latestLedger) || input.latestLedger < 0) {
@@ -86,22 +103,32 @@ export class EscrowVerificationService {
     return this.serializeAtLedger(input.escrow, input.latestLedger);
   }
 
+  async isLedgerStale(escrow: IEscrow, latestLedger: number): Promise<boolean> {
+    const checkpoint = await this.indexerStatuses.findByNetwork(stellarConfig.network);
+    const proofLedger = this.selectProofTransaction(escrow)?.ledger ?? escrow.lastSyncedLedger ?? 0;
+    const latestKnownLedger = Math.max(
+      checkpoint?.lastProcessedLedger ?? 0,
+      escrow.lastSyncedLedger ?? 0,
+      proofLedger,
+    );
+    return latestLedger < latestKnownLedger;
+  }
+
   private async getForEscrow(
     escrow: IEscrow,
     requester: EscrowVerificationRequester,
   ): Promise<EscrowVerificationResponse> {
+    const startedAt = Date.now();
+    const network = env.STELLAR_NETWORK;
     const delivery = await this.assertAccess(escrow, requester);
 
     let latestLedger: number;
     try {
       latestLedger = (await this.rpcClient.getLatestLedger()).sequence;
-    } catch {
-      throw new AppError(
-        'Escrow verification is unavailable because the Soroban RPC endpoint could not be reached.',
-        StatusCodes.SERVICE_UNAVAILABLE,
-        true,
-        'ESCROW_RPC_UNAVAILABLE',
-      );
+    } catch (error) {
+      prometheusMetricsService.recordEscrowVerification(network, 'failed', Date.now() - startedAt);
+      const classified = verificationFailureError(error, 'Escrow verification is unavailable because the Soroban RPC endpoint could not be reached.');
+      throw classified;
     }
 
     if (!Number.isSafeInteger(latestLedger) || latestLedger < 0) {
@@ -113,7 +140,30 @@ export class EscrowVerificationService {
       );
     }
 
-    return this.serializeAtLedger(escrow, latestLedger);
+    if (Date.now() - startedAt > env.ESCROW_VERIFICATION_SLA_MS) {
+      prometheusMetricsService.recordEscrowVerification(network, 'failed', Date.now() - startedAt);
+      throw new AppError(
+        `Escrow verification exceeded the ${env.ESCROW_VERIFICATION_SLA_MS}ms SLA.`,
+        StatusCodes.SERVICE_UNAVAILABLE,
+        true,
+        'ESCROW_VERIFY_TIMEOUT',
+      );
+    }
+    const result = await this.serializeAtLedger(escrow, latestLedger);
+    prometheusMetricsService.recordEscrowVerification(network, result.stale ? 'drift' : 'verified', Date.now() - startedAt);
+    void webhookService.dispatchEscrowVerificationEvent(
+      delivery,
+      result.stale ? WebhookEvent.ESCROW_DRIFT_DETECTED : WebhookEvent.ESCROW_VERIFIED,
+      {
+        escrowId: String(escrow._id),
+        network,
+        outcome: result.stale ? 'drift' : 'verified',
+        proofReference: result.proof.transactionHash ?? undefined,
+        driftDelta: result.stale ? 1 : undefined,
+      },
+    );
+    prometheusMetricsService.recordEscrowVerificationEvent(result.stale ? 'escrow.drift_detected' : 'escrow.verified');
+    return result;
   }
 
   private async assertAccess(
@@ -141,10 +191,12 @@ export class EscrowVerificationService {
   private async serializeAtLedger(
     escrow: IEscrow,
     latestLedger: number,
+    activeAbiVersion = env.CONTRACT_ABI_EXPECTED_VERSION,
+    archived = false,
   ): Promise<EscrowVerificationResponse> {
     const selectedTransaction = this.selectProofTransaction(escrow);
     const proofLedger = selectedTransaction?.ledger ?? escrow.lastSyncedLedger ?? null;
-    const stale = false;
+    const stale = archived;
     const verifiedAt = this.now().toISOString();
     const assetCode = escrow.assetCode ?? escrow.asset;
 
@@ -159,8 +211,23 @@ export class EscrowVerificationService {
 
     const unsigned = {
       version: ESCROW_VERIFICATION_RESPONSE_VERSION,
+      network: env.STELLAR_NETWORK,
       status: escrow.status,
       stale,
+      availability: archived ? ('escrow_archived' as const) : ('live' as const),
+      archival: archived
+        ? {
+            archivedAt: escrow.archivedAt?.toISOString() ?? verifiedAt,
+            restoreRequired: true,
+            explanation:
+              'Soroban contract state is archived. This response contains the last known off-chain snapshot and requires archival restoration before live verification.',
+          }
+        : null,
+      verificationSchema: {
+        schemaVersion: ESCROW_VERIFICATION_RESPONSE_VERSION,
+        abiVersion: activeAbiVersion,
+        needsReverify: Boolean(escrow.abiVersion && escrow.abiVersion !== activeAbiVersion),
+      },
       proof: {
         ledger: proofLedger,
         transactionHash: selectedTransaction?.hash ?? this.fallbackTransactionHash(escrow),
@@ -223,6 +290,14 @@ export class EscrowVerificationService {
     if (escrow.status === EscrowStatus.RELEASED) return escrow.releaseTransactionHash ?? null;
     if (escrow.status === EscrowStatus.REFUNDED) return escrow.refundTransactionHash ?? null;
     return escrow.lockTransactionHash ?? null;
+  }
+
+  private resolveActiveAbiVersion(escrow: IEscrow): string {
+    const snapshot = contractAbiService.getSnapshot();
+    const status = snapshot.contracts.find(
+      (contract) => contract.contractId === escrow.contractId || contract.name === 'escrow',
+    );
+    return status?.currentVersion ?? status?.expectedVersion ?? env.CONTRACT_ABI_EXPECTED_VERSION;
   }
 }
 
