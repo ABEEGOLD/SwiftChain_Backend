@@ -1,8 +1,9 @@
 import { Types, SortOrder } from 'mongoose';
 import { Asset, validateAsset } from './currencyService';
 import httpStatus from 'http-status-codes';
-import Delivery, { IDelivery, DeliveryStatus, ILocation, IPackage } from '../models/Delivery';
+import Delivery, { DeliveryStatus, IDelivery, ILocation, IPackage } from '../models/Delivery';
 import Escrow, { EscrowStatus } from '../models/Escrow';
+import AuditLog from '../models/AuditLog';
 import { AppError } from '../utils/AppError';
 import logger from '../config/logger';
 import { deliveryRepository } from '../repositories/DeliveryRepository';
@@ -10,6 +11,9 @@ import env from '../config/env';
 import { notificationService } from './notificationService';
 import { webhookService } from './webhookService';
 import { proofOfDeliveryService } from './proofOfDeliveryService';
+import { completionProofService, CompletionVerification } from './completionProofService';
+import { auditService } from './auditService';
+import { UserRole } from '../interfaces/IUser';
 import { deliveryEventRepository } from '../repositories/DeliveryEventRepository';
 import {
   DeliveryMilestone,
@@ -18,6 +22,7 @@ import {
   MILESTONE_BY_STATUS,
 } from '../models/DeliveryEvent';
 import { emitDeliveryStatusUpdated } from '../sockets/connectionHandler';
+import type { EscrowVerificationResponse } from '../interfaces/escrowVerification';
 
 /** Describes the milestone being raised for a delivery that has just committed a status change. */
 export interface MilestoneInput {
@@ -32,6 +37,28 @@ export interface MilestoneRequester {
   id: string;
   role: string;
 }
+
+/** Caller asking for a status transition; `role` gates the completion override. */
+export interface StatusTransitionActor extends IMilestoneActor {
+  role?: string;
+}
+
+export interface UpdateStatusOptions {
+  /**
+   * Explicit admin/enterprise override reason for completing without a
+   * verified on-chain handoff proof (issue #381). Requires an
+   * admin/enterprise actor; stamped on the delivery and audit-logged.
+   */
+  overrideReason?: string;
+}
+
+/** Delivery detail payload: the delivery plus its completion verification. */
+export type DeliveryDetail = Record<string, unknown> & {
+  completionVerification: CompletionVerification;
+};
+
+/** Roles allowed to override the completion proof gate (issue #381). */
+const COMPLETION_OVERRIDE_ROLES: readonly string[] = [UserRole.ADMIN, UserRole.ENTERPRISE];
 
 export interface CreateDeliveryInput {
   trackingNumber: string;
@@ -57,7 +84,9 @@ export interface CreateDeliveryInput {
 }
 
 export interface UpdateDeliveryInput {
-  status?: DeliveryStatus;
+  // NOTE: no `status` here on purpose (issue #381). Status only changes
+  // through `updateStatus` — the state machine with the completion
+  // proof gate. `update()` rejects a runtime `status` field outright.
   driver?: string;
   estimatedDistance?: number;
   estimatedDuration?: number;
@@ -70,6 +99,16 @@ export interface AssignDriverInput {
   deliveryId: string;
   /** The driver identifier to assign. */
   driverId: string;
+}
+
+/** Optional controls for {@link DeliveryService.updateStatus}. */
+export interface UpdateStatusOptions {
+  /** Bypass the completion proof gate (admin role + reason required). */
+  adminOverride?: boolean;
+  /** Mandatory human-readable audit reason when `adminOverride` is true. */
+  overrideReason?: string;
+  /** Authenticated caller's role used to authorize admin overrides. */
+  actorRole?: string;
 }
 
 /**
@@ -168,6 +207,34 @@ export class DeliveryService {
     return record;
   }
 
+  /** Attach a versioned escrow proof to the delivery timeline once per tx. */
+  async appendEscrowVerification(
+    delivery: IDelivery,
+    event: DeliveryMilestone.ESCROW_VERIFIED | DeliveryMilestone.ESCROW_RELEASED,
+    verification: EscrowVerificationResponse,
+  ): Promise<IDeliveryEvent | null> {
+    const transactionHash = verification.proof.transactionHash;
+    if (!transactionHash) {
+      logger.warn(
+        `[DeliveryService] Escrow timeline attachment skipped for delivery=${String(
+          delivery._id,
+        )} — proof has no transaction hash`,
+      );
+      return null;
+    }
+
+    return deliveryEventRepository.append({
+      delivery: String(delivery._id),
+      event,
+      fromStatus: delivery.status,
+      toStatus: delivery.status,
+      payload: { escrowVerification: verification },
+      actor: { type: 'indexer' },
+      idempotencyKey: `escrow:${String(delivery._id)}:${event}:${transactionHash}`,
+      occurredAt: new Date(verification.timestamps.verifiedAt),
+    });
+  }
+
   /**
    * List a delivery's milestone events, oldest first (by `seq`).
    * Only the delivery's participants (sender/customer account, assigned
@@ -226,7 +293,10 @@ export class DeliveryService {
    * Generates a QR code for secure delivery handoff verification (merged
    * capability from the legacy deliveryService module).
    */
-  generateHandoffQrCode!: (deliveryId: string) => Promise<HandoffQrCodeResult>;
+  generateHandoffQrCode!: (
+    deliveryId: string,
+    options?: GenerateHandoffQrOptions,
+  ) => Promise<HandoffQrCodeResult>;
   async create(input: CreateDeliveryInput): Promise<IDelivery> {
     const existing = await Delivery.findOne({
       trackingNumber: input.trackingNumber,
@@ -277,6 +347,17 @@ export class DeliveryService {
     return delivery;
   }
 
+  /**
+   * Delivery detail for API callers: the delivery document plus its
+   * `completionVerification` status (issue #381), so callers can see
+   * whether completion is blocked and why before attempting it.
+   */
+  async getDetail(id: string): Promise<DeliveryDetail> {
+    const delivery = await this.getById(id);
+    const completionVerification = await completionProofService.resolveVerification(delivery);
+    return { ...delivery.toObject(), completionVerification };
+  }
+
   async list(filters: DeliveryFilter): Promise<PaginatedResult<IDelivery>> {
     const { filter, page = 1, limit = 10, sort = { createdAt: -1 } } = filters;
 
@@ -301,9 +382,19 @@ export class DeliveryService {
     };
   }
 
-  async update(id: string, input: UpdateDeliveryInput): Promise<IDelivery> {
+  async update(id: string, input: UpdateDeliveryInput & { status?: unknown }): Promise<IDelivery> {
     if (!Types.ObjectId.isValid(id)) {
       throw new AppError('Invalid delivery ID', httpStatus.BAD_REQUEST);
+    }
+
+    // Status is not a plain field update (issue #381): writing it here
+    // would bypass the state machine and the completion proof gate.
+    if (input.status !== undefined) {
+      throw new AppError(
+        'Delivery status cannot be changed through update. Use the status ' +
+          'transition endpoint (PUT /api/v1/deliveries/:id/status).',
+        httpStatus.BAD_REQUEST,
+      );
     }
 
     const delivery = await Delivery.findByIdAndUpdate(
@@ -398,6 +489,7 @@ export class DeliveryService {
     id: string,
     nextStatus: DeliveryStatus,
     actor: IMilestoneActor = { type: 'system' },
+    options: UpdateStatusOptions = {},
   ): Promise<IDelivery> {
     if (!Types.ObjectId.isValid(id)) {
       throw new AppError('Invalid delivery ID', httpStatus.BAD_REQUEST);
@@ -423,13 +515,94 @@ export class DeliveryService {
       );
     }
 
+    let overrideApplied: { adminId: string; reason: string; overriddenAt: Date } | undefined;
+
     if (nextStatus === DeliveryStatus.COMPLETED) {
-      // Proof of delivery must be on record before a delivery can be marked
-      // completed — this is what ultimately unblocks its escrow release.
-      await proofOfDeliveryService.assertProofOfDeliveryExists(id);
+      if (options.adminOverride) {
+        if (options.actorRole !== 'admin') {
+          throw new AppError(
+            'Only administrators can override the completion proof gate.',
+            httpStatus.FORBIDDEN,
+          );
+        }
+        const trimmedReason = options.overrideReason?.trim() ?? '';
+        if (!trimmedReason) {
+          throw new AppError(
+            'An override reason is required when completing a delivery without proof.',
+            httpStatus.BAD_REQUEST,
+          );
+        }
+        overrideApplied = {
+          adminId: actor.id ?? 'admin',
+          reason: trimmedReason,
+          overriddenAt: new Date(),
+        };
+      } else {
+        // Proof of delivery (manual upload, QR handoff, wallet receipt, or
+        // verified bundle attestation) must be on record before a delivery can
+        // be marked completed — this is what unblocks escrow release.
+        await proofOfDeliveryService.assertProofOfDeliveryExists(id);
+      }
     }
 
-    const updated = await deliveryRepository.transitionStatus(id, current.status, nextStatus);
+      // Completion gate (issue #381): a photo alone is not enough — a
+      // verified on-chain handoff proof must exist, unless an
+      // admin/enterprise actor explicitly overrides with a reason.
+      const verification = await completionProofService.resolveVerification(current);
+      const overrideReason = options.overrideReason?.trim();
+
+      if (verification.proof) {
+        transitionStamp = { onChainHandoffProof: verification.proof };
+      } else if (overrideReason) {
+        if (!actor.role || !COMPLETION_OVERRIDE_ROLES.includes(actor.role) || !actor.id) {
+          throw new AppError(
+            'Only an admin or enterprise user may override the completion proof gate.',
+            httpStatus.FORBIDDEN,
+          );
+        }
+        if (overrideReason.length < 3) {
+          throw new AppError(
+            'A completion override requires a meaningful reason.',
+            httpStatus.BAD_REQUEST,
+          );
+        }
+        // Audit first, fail closed: no audit entry, no override completion.
+        await auditService.recordCompletionOverride({
+          deliveryId: id,
+          actorId: actor.id,
+          role: actor.role,
+          reason: overrideReason,
+        });
+        transitionStamp = {
+          completionOverride: {
+            by: actor.id,
+            role: actor.role,
+            reason: overrideReason,
+            at: new Date(),
+          },
+        };
+        logger.warn(
+          `[DeliveryService] Completion proof gate overridden — delivery=${id} ` +
+            `by=${actor.id} role=${actor.role}`,
+        );
+      } else {
+        throw new AppError(
+          'Delivery cannot be completed: no verified on-chain handoff proof exists ' +
+            'for this delivery. Completion requires a processed on-chain ' +
+            'handoff/attestation event, or an explicit admin/enterprise override ' +
+            'with a reason (overrideReason).',
+          httpStatus.UNPROCESSABLE_ENTITY,
+        );
+      }
+    }
+
+    const updated = await deliveryRepository.transitionStatus(
+      id,
+      current.status,
+      nextStatus,
+      undefined,
+      transitionStamp,
+    );
 
     if (!updated) {
       // The conditional update matched nothing, so the status changed between
@@ -437,6 +610,38 @@ export class DeliveryService {
       throw new AppError(
         'Delivery status changed concurrently. Retry with the current state.',
         httpStatus.CONFLICT,
+      );
+    }
+
+    let resultDelivery = updated;
+
+    if (overrideApplied) {
+      const withOverride = await deliveryRepository.updateById(id, {
+        $set: { completionOverride: overrideApplied },
+      });
+      if (withOverride) {
+        resultDelivery = withOverride;
+      } else {
+        resultDelivery.completionOverride = overrideApplied;
+      }
+      await AuditLog.create({
+        action: 'delivery.completion_override',
+        actor: actor.id && Types.ObjectId.isValid(actor.id) ? new Types.ObjectId(actor.id) : null,
+        targetType: 'Delivery',
+        targetId: updated._id,
+        description: `Admin override completed delivery ${id}: ${overrideApplied.reason}`,
+        meta: {
+          deliveryId: id,
+          adminId: overrideApplied.adminId,
+          reason: overrideApplied.reason,
+          fromStatus: current.status,
+          toStatus: nextStatus,
+          overriddenAt: overrideApplied.overriddenAt.toISOString(),
+        },
+      });
+      logger.warn(
+        `[DeliveryService] Completion proof gate overridden — delivery=${id} ` +
+          `admin=${overrideApplied.adminId} reason="${overrideApplied.reason}"`,
       );
     }
 
@@ -448,12 +653,18 @@ export class DeliveryService {
     // Fire-and-forget by design: notification/webhook failures are recorded
     // inside their own services and must not roll back a committed transition.
     await this.emitMilestone(
-      updated,
-      { name: MILESTONE_BY_STATUS[nextStatus], fromStatus: current.status },
+      resultDelivery,
+      {
+        name: MILESTONE_BY_STATUS[nextStatus],
+        fromStatus: current.status,
+        ...(overrideApplied
+          ? { payload: { adminOverride: true, reason: overrideApplied.reason } }
+          : {}),
+      },
       actor,
     );
 
-    return updated;
+    return resultDelivery;
   }
 
   /**
@@ -581,94 +792,23 @@ export class DeliveryService {
 }
 
 export const deliveryService = new DeliveryService();
-// ─── Handoff QR code (merged from legacy deliveryService.ts) ────────────────
+// ─── Handoff QR code ─────────────────────────────────────────────────────────
 //
-// The legacy `deliveryService.ts` module provided `generateHandoffQrCode`.
-// It was merged here so the canonical `deliveryService` singleton exposes the
-// full delivery surface; the controller and DI container now share one import.
+// QR issuance/regeneration policy (TTL, renewal rules, atomic invalidation,
+// audit) lives in `deliveryQrService.ts` (issue #380). It is attached onto
+// the canonical `deliveryService` singleton via prototype delegation so
+// `deliveryService.generateHandoffQrCode(id)` works without changing
+// controller or DI call sites.
 
-import QRCode from 'qrcode';
-import { generateQrToken, hashQrToken } from '../utils/qrToken';
+import { deliveryQrService } from './deliveryQrService';
+import type { GenerateHandoffQrOptions, HandoffQrCodeResult } from './deliveryQrService';
 
-export interface HandoffQrCodeResult {
-  /** Base64 PNG data URL of the QR code. */
-  qrCode: string;
-  /** Signed verification token (kept out of API responses). */
-  token: string;
-  /** When the token expires. */
-  expiresAt: Date;
-  /** Delivery the QR code belongs to. */
-  deliveryId: string;
-}
+export type { GenerateHandoffQrOptions, HandoffQrCodeResult };
 
-class DeliveryServiceQrExtensions {
-  /**
-   * Generates a QR code for secure delivery handoff verification.
-   * QR encodes delivery ID and a time-limited HMAC-signed token.
-   */
-  async generateHandoffQrCode(deliveryId: string): Promise<HandoffQrCodeResult> {
-    const delivery = await Delivery.findById(deliveryId).lean();
-
-    if (!delivery) {
-      throw new AppError('Delivery not found', httpStatus.NOT_FOUND);
-    }
-
-    const eligibleStatuses: string[] = [DeliveryStatus.IN_PROGRESS];
-    if (!eligibleStatuses.includes(String(delivery.status))) {
-      throw new AppError(
-        `Delivery is not eligible for handoff. Current status: ${delivery.status}`,
-        httpStatus.BAD_REQUEST,
-      );
-    }
-
-    const token = generateQrToken(deliveryId);
-    const ttlSeconds = Number(process.env.QR_TOKEN_TTL_SECONDS ?? '1800');
-    const expiresAt = new Date(Date.now() + ttlSeconds * 1000);
-
-    const updated = await Delivery.findOneAndUpdate(
-      { _id: deliveryId, status: DeliveryStatus.IN_PROGRESS },
-      {
-        $set: {
-          handoffTokenHash: hashQrToken(token),
-          handoffTokenExpiresAt: expiresAt,
-          handoffTokenRegeneratedAt: new Date(),
-        },
-      },
-      { new: true, runValidators: true },
-    );
-    if (!updated) {
-      throw new AppError('Delivery handoff state changed during regeneration', httpStatus.CONFLICT);
-    }
-
-    const qrData = JSON.stringify({
-      deliveryId,
-      token,
-      type: 'swiftchain_handoff',
-    });
-
-    const qrCode = await QRCode.toDataURL(qrData, {
-      type: 'image/png',
-      width: 300,
-      margin: 2,
-      color: {
-        dark: '#000000',
-        light: '#FFFFFF',
-      },
-    });
-
-    return { qrCode, token, expiresAt, deliveryId };
-  }
-}
-
-/**
- * Attach the QR/handoff capability onto the canonical `deliveryService`
- * singleton via prototype delegation so `deliveryService.generateHandoffQrCode(id)`
- * works without changing controller call sites.
- */
 DeliveryService.prototype.generateHandoffQrCode = async function (
   this: DeliveryService,
   deliveryId: string,
+  options?: GenerateHandoffQrOptions,
 ): Promise<HandoffQrCodeResult> {
-  const qr = new DeliveryServiceQrExtensions();
-  return qr.generateHandoffQrCode(deliveryId);
+  return deliveryQrService.generateHandoffQrCode(deliveryId, options);
 };

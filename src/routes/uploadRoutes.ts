@@ -2,7 +2,11 @@ import { Router } from 'express';
 import multer from 'multer';
 import { StatusCodes } from 'http-status-codes';
 import authenticate from '../middleware/authenticate';
-import { uploadEvidenceHandler, listEvidenceHandler } from '../controllers/uploadController';
+import {
+  uploadEvidenceHandler,
+  listEvidenceHandler,
+  verifyEvidenceHandler,
+} from '../controllers/uploadController';
 import env from '../config/env';
 import { ALLOWED_EVIDENCE_MIME_TYPES } from '../services/evidenceService';
 import AppError from '../utils/AppError';
@@ -49,5 +53,12 @@ router.post('/evidence', upload.single('file'), uploadEvidenceHandler);
  * @access  Authenticated users
  */
 router.get('/evidence/:disputeId', listEvidenceHandler);
+
+/**
+ * @route   GET /api/v1/uploads/evidence/:disputeId/verify
+ * @desc    Recompute and verify stored evidence hashes for a dispute
+ * @access  Authenticated users
+ */
+router.get('/evidence/:disputeId/verify', verifyEvidenceHandler);
 
 export default router;

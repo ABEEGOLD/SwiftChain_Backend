@@ -25,6 +25,8 @@ export interface IndexerLogContext {
   contractId?: string | null;
   /** Domain entity the event concerns, e.g. the delivery id. */
   entityId?: string | null;
+  correlationId?: string | null;
+  eventId?: string | null;
 }
 
 /** The normalised context attached to every indexer log record. */
@@ -33,6 +35,8 @@ export interface IndexerLogFields {
   eventType: string | null;
   contractId: string | null;
   entityId: string | null;
+  correlationId: string | null;
+  eventId: string | null;
 }
 
 /** Additional, line-specific metadata (counts, tx hash, error message…). */
@@ -45,6 +49,8 @@ export function indexerLogFields(context: IndexerLogContext): IndexerLogFields {
     eventType: context.eventType ?? null,
     contractId: context.contractId ?? null,
     entityId: context.entityId ?? null,
+    correlationId: context.correlationId ?? null,
+    eventId: context.eventId ?? null,
   };
 }
 

@@ -1,5 +1,10 @@
 import { FilterQuery } from 'mongoose';
-import Delivery, { DeliveryStatus, IDelivery } from '../models/Delivery';
+import Delivery, {
+  DeliveryStatus,
+  IBundleAttestationRef,
+  IDelivery,
+  IRecipientReceipt,
+} from '../models/Delivery';
 import { BaseRepository } from './BaseRepository';
 import { Page, ReadOptions, WriteOptions } from './types';
 
@@ -139,14 +144,92 @@ export class DeliveryRepository extends BaseRepository<IDelivery> {
     from: DeliveryStatus | DeliveryStatus[],
     to: DeliveryStatus,
     options?: WriteOptions,
+    /** Extra fields stamped atomically with the transition (e.g. the
+     *  completion proof/override record, issue #381). */
+    extraSet?: Record<string, unknown>,
   ): Promise<IDelivery | null> {
     if (!this.isValidId(id)) return null;
 
     const expected = Array.isArray(from) ? from : [from];
     return this.updateOne(
       { _id: id, status: { $in: expected } } as FilterQuery<IDelivery>,
-      { $set: { status: to } },
+      { $set: { status: to, ...extraSet } },
       options,
+    );
+  }
+
+  /**
+   * Atomically persist a verified recipient wallet-signature receipt if one has
+   * not already been recorded for the delivery.
+   */
+  async recordRecipientReceipt(
+    id: string,
+    receipt: IRecipientReceipt,
+    options?: WriteOptions,
+  ): Promise<IDelivery | null> {
+    if (!this.isValidId(id)) return null;
+
+    return this.updateOne(
+      {
+        _id: id,
+        status: DeliveryStatus.IN_PROGRESS,
+        'recipientReceipt.verifiedAt': { $exists: false },
+      } as FilterQuery<IDelivery>,
+      { $set: { recipientReceipt: receipt } },
+      options,
+    );
+  }
+
+  /**
+   * Stamp a bundle attestation summary onto all specified delivery documents.
+   */
+  async stampBundleAttestation(
+    deliveryIds: string[],
+    attestation: IBundleAttestationRef,
+  ): Promise<number> {
+    const validIds = deliveryIds.filter((id) => this.isValidId(id));
+    if (validIds.length === 0) return 0;
+
+    const result = await Delivery.updateMany(
+      { _id: { $in: validIds } },
+      { $set: { bundleAttestation: attestation } },
+    ).exec();
+    return result.modifiedCount ?? 0;
+  }
+
+  /**
+   * Atomically mark an in-progress delivery as handoff-verified from an
+   * on-chain `handoff_verified` contract event. Returns `null` if the delivery
+   * does not exist, is not eligible, or already processed this tx hash.
+   */
+  async recordHandoffEventVerification(
+    deliveryIdentifier: string,
+    update: {
+      verifiedAt: Date;
+      txHash: string;
+      proofHash?: string;
+      verifiedBy?: string;
+    },
+  ): Promise<IDelivery | null> {
+    const idFilter: FilterQuery<IDelivery> = this.isValidId(deliveryIdentifier)
+      ? { $or: [{ _id: deliveryIdentifier }, { deliveryId: deliveryIdentifier }] }
+      : { deliveryId: deliveryIdentifier };
+
+    return this.updateOne(
+      {
+        ...idFilter,
+        status: DeliveryStatus.IN_PROGRESS,
+        handoffVerifiedTxHash: { $ne: update.txHash },
+      } as FilterQuery<IDelivery>,
+      {
+        $set: {
+          handoffTokenUsedAt: update.verifiedAt,
+          handoffVerifiedAt: update.verifiedAt,
+          handoffVerifiedTxHash: update.txHash,
+          ...(update.proofHash ? { handoffProofHash: update.proofHash } : {}),
+          ...(update.verifiedBy ? { handoffVerifiedBy: update.verifiedBy } : {}),
+        },
+      },
     );
   }
 

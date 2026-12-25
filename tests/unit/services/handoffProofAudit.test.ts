@@ -24,12 +24,32 @@ afterAll(async () => {
 
 describe('handoff proof audit integration', () => {
   it('invalidates the prior QR atomically and prevents reuse', async () => {
-    const delivery = await Delivery.create({ status: DeliveryStatus.IN_PROGRESS, trackingNumber: 'H-1' });
-    const first = generateQrToken(String(delivery._id), Date.now(), 'first-nonce');
-    await Delivery.updateOne({ _id: delivery._id }, { handoffTokenHash: hashQrToken(first), handoffTokenExpiresAt: new Date(Date.now() + 60000) });
+    const delivery = await Delivery.create({
+      status: DeliveryStatus.IN_PROGRESS,
+      trackingNumber: 'H-1',
+    });
+    const first = generateQrToken(
+      String(delivery._id),
+      Date.now(),
+      '00000000-0000-4000-8000-000000000001',
+    );
+    await Delivery.updateOne(
+      { _id: delivery._id },
+      { handoffTokenHash: hashQrToken(first), handoffTokenExpiresAt: new Date(Date.now() + 60000) },
+    );
 
-    const second = generateQrToken(String(delivery._id), Date.now(), 'second-nonce');
-    await Delivery.updateOne({ _id: delivery._id }, { handoffTokenHash: hashQrToken(second), handoffTokenExpiresAt: new Date(Date.now() + 60000) });
+    const second = generateQrToken(
+      String(delivery._id),
+      Date.now(),
+      '00000000-0000-4000-8000-000000000002',
+    );
+    await Delivery.updateOne(
+      { _id: delivery._id },
+      {
+        handoffTokenHash: hashQrToken(second),
+        handoffTokenExpiresAt: new Date(Date.now() + 60000),
+      },
+    );
 
     expect(verifyQrToken(second).deliveryId).toBe(String(delivery._id));
     expect(await Delivery.findOne({ handoffTokenHash: hashQrToken(first) })).toBeNull();
@@ -62,8 +82,18 @@ describe('handoff proof audit integration', () => {
   });
 
   it('batches, filters, and counts handoff audit records', async () => {
-    await auditService.recordHandoffScan({ deliveryId: String(new mongoose.Types.ObjectId()), token: 'hash-1', outcome: 'invalid', ip: '127.0.0.1' });
-    await auditService.recordHandoffScan({ deliveryId: String(new mongoose.Types.ObjectId()), token: 'hash-2', outcome: 'verified', ip: '127.0.0.1' });
+    await auditService.recordHandoffScan({
+      deliveryId: String(new mongoose.Types.ObjectId()),
+      token: 'hash-1',
+      outcome: 'invalid',
+      ip: '127.0.0.1',
+    });
+    await auditService.recordHandoffScan({
+      deliveryId: String(new mongoose.Types.ObjectId()),
+      token: 'hash-2',
+      outcome: 'verified',
+      ip: '127.0.0.1',
+    });
     await auditService.flushHandoffScans();
 
     const result = await auditService.listHandoffScans({ page: 1, limit: 20, outcome: 'invalid' });

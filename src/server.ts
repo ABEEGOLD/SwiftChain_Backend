@@ -9,13 +9,19 @@ import {
   TypedServer,
 } from './sockets/connectionHandler';
 import { startEscrowMonitorJob, stopEscrowMonitorJob } from './jobs/escrowMonitor';
+import {
+  startEscrowReconciliationJob,
+  stopEscrowReconciliationJob,
+} from './jobs/escrowReconciliationJob';
 import { startWebhookRetryJob, stopWebhookRetryJob } from './jobs/webhookRetryJob';
 import { startAutoAssignmentJob, stopAutoAssignmentJob } from './jobs/autoAssignmentJob';
 import { startDriverRatingJob, stopDriverRatingJob } from './jobs/driverRatingJob';
 import { startEventLogRetryJob, stopEventLogRetryJob } from './jobs/eventLogRetryJob';
+import { startReconciliationJob, stopReconciliationJob } from './jobs/reconciliationJob';
 import { startEventPoller, stopEventPoller } from './services/eventPoller';
 import { startContractAbiMonitor, stopContractAbiMonitor } from './services/contractAbiService';
 import { initializeRedis, disconnectRedis } from './config/redis';
+import { startEventDedupPruneJob, stopEventDedupPruneJob } from './jobs/eventDedupPruneJob';
 
 const PORT = env.PORT;
 
@@ -50,12 +56,14 @@ httpServer.listen(PORT, () => {
 
 if (env.NODE_ENV !== 'test') {
   startEscrowMonitorJob();
+  startEscrowReconciliationJob();
   startWebhookRetryJob();
   startAutoAssignmentJob();
   startDriverRatingJob();
   startContractAbiMonitor();
   startEventPoller();
   startEventLogRetryJob();
+  startReconciliationJob();
 }
 
 const gracefulShutdown = (): void => {
@@ -63,10 +71,13 @@ const gracefulShutdown = (): void => {
   stopEventPoller();
   stopContractAbiMonitor();
   stopEventLogRetryJob();
+  stopReconciliationJob();
   stopEscrowMonitorJob();
+  stopEscrowReconciliationJob();
   stopWebhookRetryJob();
   stopAutoAssignmentJob();
   stopDriverRatingJob();
+  stopEventDedupPruneJob();
 
   // Disconnect Redis
   disconnectRedis().catch((error) => logger.error('Error disconnecting Redis:', error));

@@ -27,6 +27,8 @@ const mockedGetStorageDriver = getStorageDriver as jest.MockedFunction<typeof ge
 
 const fakeDriver = {
   upload: jest.fn(),
+  read: jest.fn(),
+  getReadUrl: jest.fn(),
   delete: jest.fn(),
 };
 

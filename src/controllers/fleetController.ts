@@ -4,6 +4,7 @@ import {
   inviteDriver as inviteDriverService,
   respondToInvitation as respondToInvitationService,
   getFleetMetrics as getFleetMetricsService,
+  verifyFleetEscrows as verifyFleetEscrowsService,
 } from '../services/fleetService';
 import type { IUser } from '../interfaces/IUser';
 import AppError from '../utils/AppError';
@@ -427,6 +428,55 @@ export const addMember = async (
     await fleet.populate('members.userId', 'name email role');
 
     sendSuccess(res, { fleet }, 'Member added successfully.', StatusCodes.CREATED);
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * GET /api/v1/fleets/:id/escrows/verify
+ *
+ * Returns paginated verification summaries for escrows guarded by deliveries
+ * assigned to the fleet's drivers. Reuses the escrow proof cache and is
+ * restricted to the fleet owner, fleet members, and admins.
+ */
+export const verifyFleetEscrows = async (
+  req: Request<{ id: string }>,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  try {
+    const user = (req as Request & { user?: IUser }).user;
+    if (!user) {
+      throw new AppError('Authentication required.', StatusCodes.UNAUTHORIZED);
+    }
+
+    const { page, limit } = resolveQueryOptions(req);
+    const authorization = req.headers.authorization;
+    const token =
+      typeof authorization === 'string' ? authorization.replace(/^Bearer\s+/i, '').trim() : null;
+
+    const result = await verifyFleetEscrowsService({
+      fleetId: req.params.id,
+      requesterId: user._id.toString(),
+      requesterRole: user.role,
+      page,
+      limit,
+      auditContext: {
+        actorId: user._id.toString(),
+        actorToken: token && token.length > 0 ? token : null,
+        ip: req.ip ?? null,
+        userAgent: req.get('user-agent') ?? null,
+        public: false,
+      },
+    });
+
+    sendSuccess(
+      res,
+      result,
+      'Fleet escrow verification summaries retrieved successfully',
+      StatusCodes.OK,
+    );
   } catch (error) {
     next(error);
   }

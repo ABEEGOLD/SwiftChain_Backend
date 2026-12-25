@@ -201,6 +201,61 @@ export class EventCorrelationService {
   }
 
   /**
+   * Mark any correlation entries for a reverted transaction as reverted so
+   * explorers and timelines never display a phantom release/settlement.
+   */
+  async markTransactionReverted(input: {
+    transactionHash: string;
+    contractId: string;
+    entityType: CorrelatedEntityType;
+    entityId: string;
+    ledgerSequence?: number;
+    reason: string;
+  }): Promise<IEventCorrelation[]> {
+    const normalizedHash = input.transactionHash.trim();
+    const normalizedId = input.entityId.trim();
+    const existing = await EventCorrelation.find({
+      transactionHash: normalizedHash,
+    });
+
+    if (existing.length > 0) {
+      const updated: IEventCorrelation[] = [];
+      for (const doc of existing) {
+        const previousTopic = doc.topic ?? null;
+        doc.topic = 'contract_reverted';
+        doc.metadata = {
+          ...(doc.metadata ?? {}),
+          reverted: true,
+          revertedAt: new Date().toISOString(),
+          revertedReason: input.reason,
+          ...(previousTopic && previousTopic !== 'contract_reverted'
+            ? { revertedTopic: previousTopic }
+            : {}),
+        };
+        await doc.save();
+        updated.push(doc);
+      }
+      return updated;
+    }
+
+    const created = await this.recordCorrelation({
+      contractId: input.contractId,
+      transactionHash: normalizedHash,
+      ledgerSequence: input.ledgerSequence ?? 0,
+      eventType: input.entityType,
+      topic: 'contract_reverted',
+      entityType: input.entityType,
+      entityId: normalizedId,
+      metadata: {
+        reverted: true,
+        revertedAt: new Date().toISOString(),
+        revertedReason: input.reason,
+      },
+    });
+    return [created];
+  }
+
+  /**
    * Resolve a transaction hash to every off-chain entity it mutated and the
    * corresponding EventLog records. Returns empty arrays for unknown hashes.
    */

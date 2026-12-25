@@ -1,3 +1,4 @@
+import env, { StellarNetwork } from '../config/env';
 import { Schema, model, Document } from 'mongoose';
 
 /**
@@ -8,7 +9,7 @@ import { Schema, model, Document } from 'mongoose';
  */
 export interface IIndexerStatus extends Document {
   /** Network alias this checkpoint belongs to (e.g. "testnet", "mainnet"). */
-  network: string;
+  network: StellarNetwork;
 
   /** Highest ledger sequence the indexer has fully processed. */
   lastProcessedLedger: number;
@@ -25,6 +26,8 @@ const IndexerStatusSchema = new Schema<IIndexerStatus>(
     network: {
       type: String,
       required: true,
+      enum: ['mainnet', 'testnet', 'standalone', 'futurenet'],
+      default: (): StellarNetwork => env.STELLAR_NETWORK,
       unique: true,
       index: true,
     },
