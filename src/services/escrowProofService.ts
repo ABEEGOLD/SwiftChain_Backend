@@ -1,410 +1,179 @@
-/**
- * EscrowProofService
- *
- * Builds a versioned, verified on-chain proof payload for an escrow from
- * persisted escrow records and indexed events, then serves it through the
- * auto-refreshing {@link EscrowProofCache}.
- *
- * Data source: the escrow is always loaded from MongoDB through the
- * repository layer; no inline mock objects or hardcoded escrow values are
- * used for integration.
- */
-
 import crypto from 'crypto';
+import { StatusCodes } from 'http-status-codes';
 import { Types } from 'mongoose';
-import httpStatus from 'http-status-codes';
-import { escrowRepository, type EscrowRepository } from '../repositories/EscrowRepository';
-import {
-  escrowProofRepository,
-  type EscrowProofRepository,
-} from '../repositories/EscrowProofRepository';
-import { EscrowStatus, type IEscrow, type IEscrowTransaction } from '../models/Escrow';
-import type { IEventLog } from '../models/EventLog';
-import { AppError } from '../utils/AppError';
+import env from '../config/env';
 import logger from '../config/logger';
-import { escrowProofCache, type EscrowProofCache } from './escrowProofCache';
-import auditService, {
-  type VerificationAuditAction,
-  type VerificationAuditOutcome,
-} from './auditService';
+import type { EscrowVerificationResponse } from '../interfaces/escrowVerification';
+import { escrowProofRepository, EscrowProofRepository } from '../repositories/EscrowProofRepository';
+import AppError from '../utils/AppError';
+import prometheusMetricsService from './prometheusMetricsService';
 
-/** Version of the proof DTO returned by verification endpoints. */
-export const ESCROW_PROOF_DTO_VERSION = 'v1' as const;
-export type EscrowProofDtoVersion = typeof ESCROW_PROOF_DTO_VERSION;
-
-export interface EscrowProofTransaction {
-  hash: string;
-  type: IEscrowTransaction['type'];
-  ledger: number | null;
-  recordedAt: string | null;
-  eventHash: string | null;
-  eventId: string | null;
-  ledgerClosedAt: string | null;
+interface PublicProofTokenPayload {
+  proofId: string;
+  network: string;
+  exp: number;
 }
 
-export interface EscrowProofPayload {
-  dtoVersion: EscrowProofDtoVersion;
+export interface PublicEscrowProof {
+  id: string;
   escrowId: string;
-  contractId: string | null;
-  deliveryId: string | null;
-  status: EscrowStatus;
-  /** True when at least one persisted on-chain transaction backs the escrow. */
-  verified: boolean;
-  /** Highest on-chain ledger sequence observed for the escrow, if any. */
-  ledgerSequence: number | null;
-  /** Alias of `ledgerSequence` used by concise verification summaries. */
+  network: string;
   ledger: number | null;
-  /** Hash of the latest on-chain transaction, if any. */
-  transactionHash: string | null;
-  transactionHashes: string[];
-  /** Timestamp of the latest confirmed transaction, if any. */
-  confirmedAt: string | null;
-  /** Ledger confirmations observed from the latest persisted on-chain proof. */
-  confirmations: number;
-  /** Alias of `confirmations` kept for clients using the older DTO name. */
-  confirmationCount: number;
-  /** Highest ledger sequence known for this escrow's proof history. */
-  latestLedger: number | null;
-  transactions: EscrowProofTransaction[];
-  /** Optional comparison with the contract's stored balance, when available. */
-  balanceMatch?: boolean | 'mismatch' | 'unavailable';
-  /** SHA-256 digest of the canonical proof payload. */
-  digest: string;
-  generatedAt: string;
-  /** True when this value was served from the stale tolerance window. */
-  stale: boolean;
-}
-
-export interface VerificationAuditContext {
-  actorId?: string | null;
-  actorToken?: string | null;
-  ip?: string | null;
-  userAgent?: string | null;
-  public?: boolean;
-}
-
-export interface EscrowProofServiceDeps {
-  cache?: EscrowProofCache;
-  escrows?: EscrowRepository;
-  proofs?: EscrowProofRepository;
-}
-
-function toIso(value: Date | string | null | undefined): string | null {
-  if (!value) return null;
-  const date = value instanceof Date ? value : new Date(value);
-  return Number.isFinite(date.getTime()) ? date.toISOString() : null;
-}
-
-function latestTransaction(transactions: readonly IEscrowTransaction[]): IEscrowTransaction | null {
-  let latest: IEscrowTransaction | null = null;
-  for (const tx of transactions) {
-    if (!latest) {
-      latest = tx;
-      continue;
-    }
-    const latestLedger = latest.ledger ?? -1;
-    const txLedger = tx.ledger ?? -1;
-    if (
-      txLedger > latestLedger ||
-      (txLedger === latestLedger &&
-        (tx.recordedAt?.getTime() ?? 0) >= (latest.recordedAt?.getTime() ?? 0))
-    ) {
-      latest = tx;
-    }
-  }
-  return latest;
-}
-
-function eventIdFromLog(log: IEventLog | undefined): string | null {
-  if (!log?.eventData || typeof log.eventData !== 'object') return null;
-  const data = log.eventData as Record<string, unknown>;
-  const candidate = data.eventId ?? data.event_id ?? data.id;
-  return typeof candidate === 'string' && candidate.trim().length > 0 ? candidate.trim() : null;
-}
-
-function ledgerClosedAtFromLog(log: IEventLog | undefined): string | null {
-  if (!log?.eventData || typeof log.eventData !== 'object') return null;
-  const data = log.eventData as Record<string, unknown>;
-  const candidate = data.ledgerClosedAt ?? data.ledger_closed_at ?? data.closedAt;
-  return toIso(candidate as string | Date | null | undefined);
-}
-
-/** Canonical digest over the stable, security-relevant proof fields. */
-export function computeEscrowProofDigest(
-  payload: Omit<EscrowProofPayload, 'digest' | 'generatedAt' | 'stale'>,
-): string {
-  const canonical = JSON.stringify({
-    dtoVersion: payload.dtoVersion,
-    escrowId: payload.escrowId,
-    contractId: payload.contractId,
-    deliveryId: payload.deliveryId,
-    status: payload.status,
-    verified: payload.verified,
-    ledgerSequence: payload.ledgerSequence,
-    transactionHash: payload.transactionHash,
-    transactionHashes: payload.transactionHashes,
-    confirmations: payload.confirmations,
-    latestLedger: payload.latestLedger,
-    transactions: payload.transactions.map((tx) => ({
-      hash: tx.hash,
-      type: tx.type,
-      ledger: tx.ledger,
-      recordedAt: tx.recordedAt,
-      eventHash: tx.eventHash,
-    })),
-  });
-  return crypto.createHash('sha256').update(canonical).digest('hex');
-}
-
-/**
- * Build a proof payload for a persisted escrow. Exported so bulk verification
- * and tests can exercise the exact DTO builder without a database round-trip.
- */
-export function buildEscrowProofPayload(
-  escrow: IEscrow,
-  options: { logs?: readonly IEventLog[]; latestLedger?: number | null } = {},
-): EscrowProofPayload {
-  const logsByHash = new Map<string, IEventLog>();
-  for (const log of options.logs ?? []) {
-    if (typeof log.transactionHash === 'string' && log.transactionHash.trim().length > 0) {
-      logsByHash.set(log.transactionHash.trim().toLowerCase(), log);
-    }
-  }
-
-  const transactions: EscrowProofTransaction[] = (escrow.transactions ?? []).map((tx) => {
-    const log = logsByHash.get(tx.hash.trim().toLowerCase());
-    return {
-      hash: tx.hash,
-      type: tx.type,
-      ledger: typeof tx.ledger === 'number' ? tx.ledger : log?.ledgerSequence ?? null,
-      recordedAt: toIso(tx.recordedAt),
-      eventHash: log?.eventHash ?? null,
-      eventId: eventIdFromLog(log),
-      ledgerClosedAt: ledgerClosedAtFromLog(log),
-    };
-  });
-
-  const backedTransactions = transactions.filter((tx) => tx.hash.trim().length > 0);
-  const latest = latestTransaction(escrow.transactions ?? []);
-  const transactionHashes = backedTransactions.map((tx) => tx.hash);
-
-  let ledgerSequence: number | null =
-    typeof escrow.lastSyncedLedger === 'number' ? escrow.lastSyncedLedger : null;
-  for (const tx of transactions) {
-    if (tx.ledger !== null && (ledgerSequence === null || tx.ledger > ledgerSequence)) {
-      ledgerSequence = tx.ledger;
-    }
-  }
-  for (const log of options.logs ?? []) {
-    if (
-      typeof log.ledgerSequence === 'number' &&
-      (ledgerSequence === null || log.ledgerSequence > ledgerSequence)
-    ) {
-      ledgerSequence = log.ledgerSequence;
-    }
-  }
-
-  const transactionHash =
-    latest?.hash ??
-    escrow.releaseTransactionHash ??
-    escrow.refundTransactionHash ??
-    escrow.lockTransactionHash ??
-    null;
-
-  const confirmedAt =
-    toIso(latest?.recordedAt) ??
-    toIso(escrow.releasedAt) ??
-    toIso(escrow.refundedAt) ??
-    toIso(escrow.lockedAt) ??
-    null;
-
-  const latestLedgerCandidates = [
-    ...(typeof options.latestLedger === 'number' ? [options.latestLedger] : []),
-    ...(ledgerSequence !== null ? [ledgerSequence] : []),
-    ...transactions
-      .map((tx) => tx.ledger)
-      .filter((ledger): ledger is number => typeof ledger === 'number'),
-  ];
-  const latestLedger =
-    latestLedgerCandidates.length > 0 ? Math.max(...latestLedgerCandidates) : null;
-  const confirmations =
-    latestLedger !== null && ledgerSequence !== null && latestLedger >= ledgerSequence
-      ? latestLedger - ledgerSequence + 1
-      : 0;
-
-  const unsigned = {
-    dtoVersion: ESCROW_PROOF_DTO_VERSION,
-    escrowId: String(escrow._id),
-    contractId: escrow.contractId ?? null,
-    deliveryId: escrow.delivery ? String(escrow.delivery) : null,
-    status: escrow.status,
-    verified: backedTransactions.length > 0,
-    ledgerSequence,
-    ledger: ledgerSequence,
-    transactionHash,
-    transactionHashes,
-    confirmedAt,
-    confirmations,
-    confirmationCount: confirmations,
-    latestLedger,
-    transactions,
-  };
-
-  return {
-    ...unsigned,
-    digest: computeEscrowProofDigest(unsigned),
-    generatedAt: new Date().toISOString(),
-    stale: false,
-  };
-}
-
-function auditOutcomeForProof(proof: EscrowProofPayload): VerificationAuditOutcome {
-  if (proof.stale) return 'stale';
-  return proof.verified ? 'verified' : 'unverified';
-}
-
-function outcomeForError(error: unknown): VerificationAuditOutcome {
-  const statusCode = (error as { statusCode?: number } | null)?.statusCode;
-  if (statusCode === httpStatus.NOT_FOUND) return 'not_found';
-  if (statusCode === httpStatus.FORBIDDEN) return 'forbidden';
-  return 'error';
+  expiresAt: string;
+  payload: Record<string, unknown>;
 }
 
 export class EscrowProofService {
-  private readonly cache: EscrowProofCache;
-  private readonly escrows: EscrowRepository;
-  private readonly proofs: EscrowProofRepository;
+  constructor(
+    private readonly proofs: EscrowProofRepository = escrowProofRepository,
+    private readonly signingSecret = env.ESCROW_VERIFICATION_SIGNING_SECRET,
+    private readonly now: () => Date = () => new Date(),
+  ) {}
 
-  constructor(deps: EscrowProofServiceDeps = {}) {
-    this.cache = deps.cache ?? escrowProofCache;
-    this.escrows = deps.escrows ?? escrowRepository;
-    this.proofs = deps.proofs ?? escrowProofRepository;
-  }
-
-  /**
-   * Resolve an escrow by ObjectId or contract id and return its versioned
-   * proof payload from the auto-refreshing cache or live verification.
-   */
-  async getEscrowProof(escrowId: string): Promise<EscrowProofPayload> {
-    const identifier = escrowId.trim();
-    if (identifier.length === 0) {
-      throw new AppError('escrowId is required', httpStatus.BAD_REQUEST);
-    }
-
-    const escrow = await this.locateEscrow(identifier);
-    const cacheKey = String(escrow._id);
-
-    const result = await this.cache.getOrLoad(cacheKey, () => this.computeLiveProof(cacheKey));
-    return { ...result.value, stale: result.stale };
-  }
-
-  /** Authenticated or public verification request; records an audit entry. */
-  async verifyEscrow(
+  async createPublicLink(
     escrowId: string,
-    context: VerificationAuditContext = {},
-  ): Promise<EscrowProofPayload> {
-    return this.withAudit('verification.request', escrowId, context, () =>
-      this.getEscrowProof(escrowId),
+    verification: EscrowVerificationResponse,
+    network = env.STELLAR_NETWORK,
+  ): Promise<{ url: string; expiresAt: string; proofId: string }> {
+    this.assertSigningSecret();
+    const now = this.now();
+    const expiresAt = new Date(now.getTime() + env.ESCROW_PUBLIC_PROOF_TTL_SECONDS * 1000);
+    const retainedUntil = new Date(
+      now.getTime() + env.ESCROW_PROOF_RETENTION_DAYS * 24 * 60 * 60 * 1000,
     );
-  }
 
-  /** View a proof payload; records an audit entry. */
-  async viewProof(
-    escrowId: string,
-    context: VerificationAuditContext = {},
-  ): Promise<EscrowProofPayload> {
-    return this.withAudit('proof.view', escrowId, context, () => this.getEscrowProof(escrowId));
-  }
-
-  /** Export a JSON proof snapshot; records an audit entry. */
-  async exportProof(
-    escrowId: string,
-    context: VerificationAuditContext = {},
-  ): Promise<{ format: 'json'; exportedAt: string; proof: EscrowProofPayload }> {
-    return this.withAudit('proof.export', escrowId, context, async () => {
-      const proof = await this.getEscrowProof(escrowId);
-      return {
-        format: 'json' as const,
-        exportedAt: new Date().toISOString(),
-        proof,
-      };
+    const proof = await this.proofs.create({
+      escrow: new Types.ObjectId(escrowId),
+      network,
+      ledger: verification.proof.ledger,
+      payload: verification as unknown as Record<string, unknown>,
+      state: 'active',
+      expiresAt,
+      retainedUntil,
+      disputeProtected: false,
+      auditProtected: false,
     });
+    const token = this.signToken({
+      proofId: String(proof._id),
+      network,
+      exp: Math.floor(expiresAt.getTime() / 1000),
+    });
+    await this.proofs.updateById(String(proof._id), {
+      $set: { publicTokenDigest: crypto.createHash('sha256').update(token).digest('hex') },
+    });
+    prometheusMetricsService.recordEscrowProofStored();
+
+    return {
+      proofId: String(proof._id),
+      expiresAt: expiresAt.toISOString(),
+      url: `${env.APP_BASE_URL.replace(/\/$/, '')}/api/v1/public/escrow-proofs/${token}`,
+    };
   }
 
-  private async locateEscrow(identifier: string): Promise<IEscrow> {
-    const escrow = Types.ObjectId.isValid(identifier)
-      ? await this.escrows.findById(identifier)
-      : await this.escrows.findByContractId(identifier);
-    if (!escrow) {
-      throw new AppError('Escrow not found', httpStatus.NOT_FOUND);
+  async getPublicProof(token: string): Promise<PublicEscrowProof> {
+    const tokenPayload = this.verifyToken(token);
+    const proof = await this.proofs.findById(tokenPayload.proofId);
+    if (!proof || proof.state === 'purged') {
+      throw new AppError(
+        'The escrow proof has expired under the configured retention policy.',
+        StatusCodes.GONE,
+        true,
+        'ESCROW_PROOF_EXPIRED',
+      );
     }
-    return escrow;
-  }
 
-  private async computeLiveProof(escrowId: string): Promise<EscrowProofPayload> {
-    const escrow = await this.locateEscrow(escrowId);
-    const hashes = (escrow.transactions ?? []).map((tx) => tx.hash);
-    const logs = await this.proofs.findEventLogsByTransactionHashes(hashes);
-    const payload = buildEscrowProofPayload(escrow, { logs });
-    logger.info(
-      `[EscrowProofService] Built live proof payload — escrow=${payload.escrowId} ` +
-        `status=${payload.status} verified=${payload.verified}`,
-    );
-    return payload;
-  }
+    const digest = crypto.createHash('sha256').update(token).digest('hex');
+    if (!proof.publicTokenDigest || !this.constantTimeEqual(proof.publicTokenDigest, digest)) {
+      throw new AppError('Public proof link is invalid.', StatusCodes.UNAUTHORIZED, true, 'PROOF_LINK_INVALID');
+    }
+    if (proof.network !== tokenPayload.network) {
+      throw new AppError('Public proof network does not match its signed link.', StatusCodes.CONFLICT, true, 'PROOF_NETWORK_MISMATCH');
+    }
 
-  private async withAudit<T>(
-    action: VerificationAuditAction,
-    escrowId: string,
-    context: VerificationAuditContext,
-    operation: () => Promise<T>,
-  ): Promise<T> {
-    try {
-      const result = await operation();
-      const proof =
-        (result as unknown as { proof?: EscrowProofPayload }).proof ??
-        (result as unknown as EscrowProofPayload);
-      await this.safeAudit({
-        action,
-        outcome: auditOutcomeForProof(proof),
-        escrowId: proof.escrowId ?? escrowId,
-        proofDigest: proof.digest ?? null,
-        proofVersion: proof.dtoVersion ?? ESCROW_PROOF_DTO_VERSION,
-        actorId: context.actorId ?? null,
-        actorToken: context.actorToken ?? null,
-        public: context.public ?? !context.actorId,
-        ip: context.ip ?? null,
-        userAgent: context.userAgent ?? null,
+    const now = this.now();
+    if (proof.expiresAt.getTime() <= now.getTime() || tokenPayload.exp * 1000 <= now.getTime()) {
+      if (proof.state !== 'expired') {
+        await this.proofs.updateById(String(proof._id), {
+          $set: { state: 'expired', expiredAt: now },
+        });
+      }
+      logger.info('[EscrowProofService] Public proof link expired', {
+        proofId: String(proof._id),
+        expiresAt: proof.expiresAt.toISOString(),
       });
-      return result;
-    } catch (error) {
-      await this.safeAudit({
-        action,
-        outcome: outcomeForError(error),
-        escrowId,
-        proofDigest: null,
-        proofVersion: ESCROW_PROOF_DTO_VERSION,
-        actorId: context.actorId ?? null,
-        actorToken: context.actorToken ?? null,
-        public: context.public ?? !context.actorId,
-        ip: context.ip ?? null,
-        userAgent: context.userAgent ?? null,
-      });
-      throw error;
+      throw new AppError(
+        `Public proof link expired at ${proof.expiresAt.toISOString()}.`,
+        StatusCodes.GONE,
+        true,
+        'PROOF_LINK_EXPIRED',
+      );
+    }
+
+    prometheusMetricsService.recordEscrowPublicProofView();
+    return {
+      id: String(proof._id),
+      escrowId: String(proof.escrow),
+      network: proof.network,
+      ledger: proof.ledger,
+      expiresAt: proof.expiresAt.toISOString(),
+      payload: proof.payload,
+    };
+  }
+
+  async purgeExpiredProofs(): Promise<{ purged: number; durationMs: number }> {
+    const startedAt = Date.now();
+    const purged = await this.proofs.purgeExpired(this.now(), env.ESCROW_PROOF_PURGE_BATCH_SIZE);
+    prometheusMetricsService.recordEscrowProofPurged(purged.length);
+    const durationMs = Date.now() - startedAt;
+    logger.info('[EscrowProofService] Escrow proof retention purge completed', {
+      purged: purged.length,
+      durationMs,
+      batchSize: env.ESCROW_PROOF_PURGE_BATCH_SIZE,
+    });
+    return { purged: purged.length, durationMs };
+  }
+
+  private signToken(payload: PublicProofTokenPayload): string {
+    const encoded = Buffer.from(JSON.stringify(payload)).toString('base64url');
+    const signature = crypto.createHmac('sha256', this.signingSecret).update(encoded).digest('base64url');
+    return `${encoded}.${signature}`;
+  }
+
+  private verifyToken(token: string): PublicProofTokenPayload {
+    this.assertSigningSecret();
+    const [encoded, suppliedSignature, extra] = token.split('.');
+    if (!encoded || !suppliedSignature || extra) {
+      throw new AppError('Public proof link is malformed.', StatusCodes.BAD_REQUEST, true, 'PROOF_LINK_MALFORMED');
+    }
+    const expected = crypto.createHmac('sha256', this.signingSecret).update(encoded).digest('base64url');
+    if (!this.constantTimeEqual(expected, suppliedSignature)) {
+      throw new AppError('Public proof link signature is invalid.', StatusCodes.UNAUTHORIZED, true, 'PROOF_LINK_INVALID');
+    }
+    try {
+      const payload = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as PublicProofTokenPayload;
+      if (!payload.proofId || !payload.network || !Number.isSafeInteger(payload.exp)) throw new Error();
+      return payload;
+    } catch {
+      throw new AppError('Public proof link payload is invalid.', StatusCodes.BAD_REQUEST, true, 'PROOF_LINK_MALFORMED');
     }
   }
 
-  private async safeAudit(
-    input: Parameters<typeof auditService.recordVerificationEvent>[0],
-  ): Promise<void> {
-    try {
-      await auditService.recordVerificationEvent(input);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      logger.warn(`[EscrowProofService] Failed to write verification audit log: ${message}`);
+  private assertSigningSecret(): void {
+    if (this.signingSecret.length < 32) {
+      throw new AppError(
+        'Escrow proof signing is not configured.',
+        StatusCodes.SERVICE_UNAVAILABLE,
+        true,
+        'ESCROW_ATTESTATION_NOT_CONFIGURED',
+      );
     }
+  }
+
+  private constantTimeEqual(left: string, right: string): boolean {
+    const leftBuffer = Buffer.from(left);
+    const rightBuffer = Buffer.from(right);
+    return leftBuffer.length === rightBuffer.length && crypto.timingSafeEqual(leftBuffer, rightBuffer);
   }
 }
 
 export const escrowProofService = new EscrowProofService();
-export default escrowProofService;

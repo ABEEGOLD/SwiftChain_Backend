@@ -153,6 +153,23 @@ class PrometheusMetricsService {
     bucketCounts: TOKEN_LIFETIME_BUCKETS_SECONDS.map(() => 0),
   };
   private qrV1LegacyUsedTotal = 0;
+  private indexerLagAlertLevel = 0;
+  private indexerEffectiveIntervalMs = 0;
+  private indexerEmptyRuns = 0;
+  private dedupPrunedTotal = 0;
+
+  public recordIndexerLagAlertLevel(level: 'normal' | 'warning' | 'critical' | 'pager'): void {
+    this.indexerLagAlertLevel = ({ normal: 0, warning: 1, critical: 2, pager: 3 })[level];
+  }
+
+  public recordIndexerPollState(intervalMs: number, emptyRuns: number): void {
+    this.indexerEffectiveIntervalMs = intervalMs;
+    this.indexerEmptyRuns = emptyRuns;
+  }
+
+  public recordDedupPruned(count: number): void {
+    this.dedupPrunedTotal += Math.max(0, count);
+  }
 
   public recordHandoffVerification(
     outcome: ProofVerificationOutcome,
@@ -673,6 +690,10 @@ class PrometheusMetricsService {
       'Total legacy v1 QR tokens accepted during v2 migration.',
       this.qrV1LegacyUsedTotal,
     );
+    gauge('indexer_lag_alert_level', 'Current indexer lag alert level: normal=0 warning=1 critical=2 pager=3.', this.indexerLagAlertLevel);
+    gauge('indexer_effective_interval_ms', 'Current effective poll interval.', this.indexerEffectiveIntervalMs);
+    gauge('indexer_empty_run_count', 'Consecutive empty poll runs.', this.indexerEmptyRuns);
+    counter('event_dedup_pruned_total', 'Dedup index entries pruned by retention.', this.dedupPrunedTotal);
 
     return lines.join('\n') + '\n';
   }

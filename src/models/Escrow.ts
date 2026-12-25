@@ -239,6 +239,7 @@ EscrowSchema.virtual('isSettled').get(function (this: IEscrow) {
 // A given on-chain transaction hash must only ever be recorded once across
 // all escrows, preventing duplicate ingestion by the indexer.
 EscrowSchema.index({ 'transactions.hash': 1 }, { unique: true, sparse: true });
+EscrowSchema.index({ schemaVersion: 1, needsReverify: 1 });
 
 const Escrow: Model<IEscrow> =
   (mongoose.models.Escrow as Model<IEscrow>) || mongoose.model<IEscrow>('Escrow', EscrowSchema);

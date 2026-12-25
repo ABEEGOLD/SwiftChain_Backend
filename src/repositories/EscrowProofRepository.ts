@@ -1,26 +1,43 @@
-import EventLog, { type IEventLog } from '../models/EventLog';
+import { Types } from 'mongoose';
+import EscrowProof, { IEscrowProof } from '../models/EscrowProof';
+import { BaseRepository } from './BaseRepository';
 
-/**
- * Read-only persistence gateway for data used to verify escrow proofs.
- *
- * The escrow record and its transaction hashes come from
- * {@link EscrowRepository}; this repository resolves the corresponding
- * ingested on-chain events so the proof carries event hashes and ledger
- * coordinates from the indexer.
- */
-export class EscrowProofRepository {
-  async findEventLogsByTransactionHashes(hashes: readonly string[]): Promise<IEventLog[]> {
-    const uniqueHashes = Array.from(
-      new Set(hashes.map((hash) => hash.trim()).filter((hash) => hash.length > 0)),
+export class EscrowProofRepository extends BaseRepository<IEscrowProof> {
+  constructor() {
+    super(EscrowProof);
+  }
+
+  async findLatestForEscrow(escrowId: string, network: string): Promise<IEscrowProof | null> {
+    if (!this.isValidId(escrowId)) return null;
+    return this.findOne(
+      { escrow: new Types.ObjectId(escrowId), network },
+      { sort: { createdAt: -1 } },
     );
-    if (uniqueHashes.length === 0) return [];
+  }
 
-    return EventLog.find({ transactionHash: { $in: uniqueHashes } })
-      .sort({ ledgerSequence: 1, createdAt: 1 })
-      .lean<IEventLog[]>()
+  async purgeExpired(now: Date, limit: number): Promise<IEscrowProof[]> {
+    const candidates = await this.model
+      .find({
+        state: { $ne: 'purged' },
+        retainedUntil: { $lte: now },
+        disputeProtected: false,
+        auditProtected: false,
+      })
+      .sort({ retainedUntil: 1, _id: 1 })
+      .limit(limit)
       .exec();
+
+    if (candidates.length === 0) return [];
+    const ids = candidates.map((proof) => proof._id);
+    await this.model.updateMany(
+      { _id: { $in: ids }, state: { $ne: 'purged' } },
+      {
+        $set: { state: 'purged', purgedAt: now },
+        $unset: { payload: 1, publicTokenDigest: 1 },
+      },
+    );
+    return candidates;
   }
 }
 
 export const escrowProofRepository = new EscrowProofRepository();
-export default escrowProofRepository;

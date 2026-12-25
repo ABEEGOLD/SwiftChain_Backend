@@ -61,6 +61,9 @@ interface EnvConfig {
   SOROBAN_RPC_RETRY_MAX_MS: number;
   /** Fraction of jitter (0-1) applied to each RPC retry delay. Default: 0.2 */
   SOROBAN_RPC_RETRY_JITTER_RATIO: number;
+  RPC_CALL_TIMEOUT_MS: number;
+  INDEXER_CYCLE_BUDGET_MS: number;
+  RECON_DRIFT_THRESHOLD: number;
   /** Maximum attempts to retry a transaction that fails with tx_bad_seq. Default: 3 */
   STELLAR_BAD_SEQ_MAX_RETRIES: number;
 
@@ -221,6 +224,7 @@ interface EnvConfig {
   ESCROW_CONTRACT_ID: string;
   /** HMAC key used to sign fresh escrow verification responses. */
   ESCROW_VERIFICATION_SIGNING_SECRET: string;
+  ESCROW_VERIFICATION_SLA_MS: number;
   /** Event topic the escrow indexer filters on. Default: escrow_funded */
   ESCROW_FUNDED_EVENT_TOPIC: string;
   /**
@@ -236,6 +240,15 @@ interface EnvConfig {
    * Range 0–0.5. Default: 0.2.
    */
   INDEXER_POLL_JITTER_RATIO: number;
+  INDEXER_POLL_JITTER_MS: number;
+  INDEXER_MAX_EMPTY_BACKOFF_MS: number;
+  INDEXER_EMPTY_BACKOFF_THRESHOLD: number;
+  EVENT_DEDUP_RETENTION_DAYS: number;
+  INDEXER_LAG_WARN_MS: number;
+  INDEXER_LAG_CRITICAL_MS: number;
+  INDEXER_LAG_PAGER_MS: number;
+  RPC_BENCHMARK_ITERATIONS: number;
+  RPC_BENCHMARK_MAX_P95_MS: number;
 
   // ── Logging ───────────────────────────────────────────────────
   /** Directory for rotating log files. Default: logs */
@@ -480,6 +493,9 @@ const envSchema = z.object({
   SOROBAN_RPC_RETRY_BASE_MS: z.coerce.number().int().min(50).default(250),
   SOROBAN_RPC_RETRY_MAX_MS: z.coerce.number().int().min(500).default(8000),
   SOROBAN_RPC_RETRY_JITTER_RATIO: z.coerce.number().min(0).max(1).default(0.2),
+  RPC_CALL_TIMEOUT_MS: numeric(z.coerce.number().int().min(100).default(10_000)),
+  INDEXER_CYCLE_BUDGET_MS: numeric(z.coerce.number().int().min(500).default(45_000)),
+  RECON_DRIFT_THRESHOLD: numeric(z.coerce.number().min(0).default(0)),
   STELLAR_BAD_SEQ_MAX_RETRIES: z.coerce.number().int().min(1).max(10).default(3),
 
   // ── Push notifications (Firebase Cloud Messaging) ───────────────────────────
@@ -574,9 +590,19 @@ const envSchema = z.object({
   // ── Escrow indexer ─────────────────────────────────────────────────────────
   ESCROW_CONTRACT_ID: z.string().trim().default(''),
   ESCROW_VERIFICATION_SIGNING_SECRET: z.string().trim().default(''),
+  ESCROW_VERIFICATION_SLA_MS: numeric(z.coerce.number().int().min(100).default(5000)),
   ESCROW_FUNDED_EVENT_TOPIC: z.string().trim().min(1).default('escrow_funded'),
   INDEXER_POLL_INTERVAL_MS: numeric(z.coerce.number().int().min(1000).max(300000).default(10000)),
   INDEXER_POLL_JITTER_RATIO: numeric(z.coerce.number().min(0).max(0.5).default(0.2)),
+  INDEXER_POLL_JITTER_MS: numeric(z.coerce.number().int().min(0).default(2000)),
+  INDEXER_MAX_EMPTY_BACKOFF_MS: numeric(z.coerce.number().int().min(1000).default(120000)),
+  INDEXER_EMPTY_BACKOFF_THRESHOLD: numeric(z.coerce.number().int().min(1).default(3)),
+  EVENT_DEDUP_RETENTION_DAYS: numeric(z.coerce.number().int().min(1).default(90)),
+  INDEXER_LAG_WARN_MS: numeric(z.coerce.number().int().min(0).default(60000)),
+  INDEXER_LAG_CRITICAL_MS: numeric(z.coerce.number().int().min(0).default(300000)),
+  INDEXER_LAG_PAGER_MS: numeric(z.coerce.number().int().min(0).default(900000)),
+  RPC_BENCHMARK_ITERATIONS: numeric(z.coerce.number().int().min(1).default(25)),
+  RPC_BENCHMARK_MAX_P95_MS: numeric(z.coerce.number().int().min(1).default(1000)),
 
   // ── Logging ───────────────────────────────────────────────────
   LOG_DIR: z.string().trim().min(1).default('logs'),
