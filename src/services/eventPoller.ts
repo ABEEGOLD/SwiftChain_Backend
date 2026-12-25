@@ -878,6 +878,7 @@ const createDefaultPoller = (): EventPoller => {
       },
     ],
     intervalMs: DEFAULT_INTERVAL_MS,
+    jitterRatio: env.INDEXER_POLL_JITTER_RATIO,
     pageSize: DEFAULT_PAGE_SIZE,
   });
 };

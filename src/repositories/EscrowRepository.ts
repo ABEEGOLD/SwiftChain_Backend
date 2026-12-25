@@ -40,8 +40,8 @@ export class EscrowRepository extends BaseRepository<IEscrow> {
   }
 
   /**
-   * Look up an escrow by either its MongoDB ObjectId or its Soroban contract
-   * id. Returns `null` for malformed identifiers rather than throwing.
+   * Look up an escrow by ObjectId first and fall back to its Soroban contract
+   * id. Used by reconciliation, whose callers may identify an escrow either way.
    */
   async findByIdOrContractId(
     identifier: string,
@@ -53,6 +53,43 @@ export class EscrowRepository extends BaseRepository<IEscrow> {
     if (value.startsWith('C')) return this.findByContractId(value, options);
     return null;
   }
+
+  /**
+   * List escrows in the given statuses that carry a contract id, oldest
+   * `updatedAt` first so long-unchecked records are reconciled earliest.
+   */
+  async findActiveWithContractId(statuses: EscrowStatus[], limit?: number): Promise<IEscrow[]> {
+    const options: ReadOptions<IEscrow> = { sort: { updatedAt: 1 } };
+    if (typeof limit === 'number' && limit > 0) options.limit = limit;
+    return this.find(
+      {
+        status: { $in: statuses },
+        contractId: { $exists: true, $nin: [null, ''] },
+      },
+      options,
+    );
+  }
+
+  /**
+   * Apply a reconciliation repair only when the escrow is still in the
+   * expected status. Safe fields are idempotent (`amount`, ledger pointer);
+   * status is never part of the update, so a concurrent terminal transition
+   * cannot be downgraded or overwritten.
+   */
+  async repairReconciledFields(
+    id: string,
+    expectedStatus: EscrowStatus,
+    fields: { amount?: number; lastSyncedLedger?: number },
+  ): Promise<IEscrow | null> {
+    if (!this.isValidId(id)) return null;
+    const $set: Record<string, unknown> = {};
+    if (fields.amount !== undefined) $set.amount = fields.amount;
+    if (fields.lastSyncedLedger !== undefined) $set.lastSyncedLedger = fields.lastSyncedLedger;
+    if (Object.keys($set).length === 0) return null;
+
+    return this.updateOne({ _id: id, status: expectedStatus }, { $set }, { runValidators: true });
+  }
+
   /** All escrows currently in a given lifecycle state. */
   async findByStatus(status: EscrowStatus, options?: ReadOptions<IEscrow>): Promise<IEscrow[]> {
     return this.find({ status }, options);
