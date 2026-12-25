@@ -207,8 +207,8 @@ export class ContractStateService {
     key: xdr.LedgerKey,
     kind: string,
     schema: T,
-  ): Promise<ContractStateSnapshot<z.infer<T>>> {
-    const cacheKey = `${kind}:${key.toXDR('base64')}`;
+  ): Promise<z.infer<T>> {
+    const cacheKey = `${stellarConfig.network}:${kind}:${key.toXDR('base64')}`;
     const existing = this.cache.get(cacheKey);
     if (existing && existing.expiresAt > Date.now()) {
       return existing.value as Promise<ContractStateSnapshot<z.infer<T>>>;

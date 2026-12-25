@@ -1,8 +1,11 @@
+import env, { StellarNetwork } from '../config/env';
+import { IndexerStatus } from './IndexerStatus';
 import mongoose, { Schema, Document } from 'mongoose';
 import { startTrackedSession } from '../config/database';
 import logger from '../config/logger';
 
 export interface IEventLog extends Document {
+  network: StellarNetwork;
   eventType: 'escrow' | 'delivery' | string;
   transactionHash: string;
   ledgerSequence: number;
@@ -34,6 +37,7 @@ export interface IEventLogModel extends mongoose.Model<IEventLog> {
     this: IEventLogModel,
     events: RecordBatchInput,
     checkpointLedger: number,
+    network?: StellarNetwork,
   ) => Promise<RecordBatchResult>;
   recordEventWithCheckpointFallback: (
     this: IEventLogModel,
@@ -42,6 +46,7 @@ export interface IEventLogModel extends mongoose.Model<IEventLog> {
       'eventType' | 'transactionHash' | 'ledgerSequence' | 'contractId' | 'eventData'
     >,
     checkpointLedger: number,
+    network?: StellarNetwork,
   ) => Promise<IEventLog>;
   eventExists(transactionHash: string, eventType: string): Promise<boolean>;
   markAsProcessed(transactionHash: string, eventType: string): Promise<IEventLog | null>;
@@ -51,6 +56,7 @@ export interface IEventLogModel extends mongoose.Model<IEventLog> {
 
 const EventLogSchema = new Schema<IEventLog, IEventLogModel>(
   {
+    network: { type: String, required: true, default: (): StellarNetwork => env.STELLAR_NETWORK },
     eventType: {
       type: String,
       required: [true, 'Event type is required'],
@@ -158,22 +164,21 @@ EventLogSchema.static(
     this: IEventLogModel,
     events: RecordBatchInput,
     checkpointLedger: number,
+    network = env.STELLAR_NETWORK,
   ): Promise<RecordBatchResult> {
     const session = await startTrackedSession();
     const inserted: IEventLog[] = [];
     try {
       for (const event of events) {
-        const createdDocs = await this.create(
-          [event instanceof mongoose.Document ? event.toObject() : event],
-          { session },
-        );
-        inserted.push(createdDocs[0].toObject() as IEventLog);
+        const data = event instanceof mongoose.Document ? event.toObject() : event;
+        const createdDocs = await this.create([{ ...data, network }], { session });
+        inserted.push(createdDocs[0]);
       }
-      await this.db.collection('indexer_statuses').updateOne(
-        { network: 'main' },
+      await IndexerStatus.updateOne(
+        { network },
         {
-          $set: { lastProcessedLedger: checkpointLedger, lastProcessedAt: new Date() },
-          $setOnInsert: { network: 'main', createdAt: new Date(), updatedAt: new Date() },
+          $max: { lastProcessedLedger: checkpointLedger },
+          $set: { lastProcessedAt: new Date() },
         },
         { session, upsert: true },
       );
@@ -199,13 +204,14 @@ EventLogSchema.static(
       'eventType' | 'transactionHash' | 'ledgerSequence' | 'contractId' | 'eventData'
     >,
     checkpointLedger: number,
+    network = env.STELLAR_NETWORK,
   ): Promise<IEventLog> {
-    const created = await this.create(event);
-    await this.db.collection('indexer_statuses').updateOne(
-      { network: 'main' },
+    const created = await this.create({ ...event, network });
+    await IndexerStatus.updateOne(
+      { network },
       {
-        $set: { lastProcessedLedger: checkpointLedger, lastProcessedAt: new Date() },
-        $setOnInsert: { network: 'main', createdAt: new Date(), updatedAt: new Date() },
+        $max: { lastProcessedLedger: checkpointLedger },
+        $set: { lastProcessedAt: new Date() },
       },
       { upsert: true },
     );

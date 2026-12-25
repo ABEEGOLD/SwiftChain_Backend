@@ -58,12 +58,14 @@ export interface StellarConfig {
 // ─── Network passphrase map ────────────────────────────────────────────────────
 
 const NETWORK_PASSPHRASES: Record<StellarNetwork, string> = {
+  standalone: Networks.STANDALONE,
   mainnet: Networks.PUBLIC,
   testnet: Networks.TESTNET,
   futurenet: Networks.FUTURENET,
 };
 
 const DEFAULT_RPC_URLS: Record<StellarNetwork, string> = {
+  standalone: 'http://localhost:8000/soroban/rpc',
   mainnet: 'https://soroban-mainnet.stellar.org',
   testnet: 'https://soroban-testnet.stellar.org',
   futurenet: 'https://rpc-futurenet.stellar.org',

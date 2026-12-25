@@ -1,36 +1,26 @@
+import env from '../config/env';
+import { IndexerStatus } from '../models/IndexerStatus';
 import EventLog, { IEventLog, RecordBatchInput, RecordBatchResult } from '../models/EventLog';
-import { startTrackedSession } from '../config/database';
 import logger from '../config/logger';
-import type { ClientSession, SortOrder } from 'mongoose';
+import type { SortOrder } from 'mongoose';
 
 export async function recordBatchWithCheckpoint(
   events: RecordBatchInput,
   checkpointLedger: number,
+  network = env.STELLAR_NETWORK,
 ): Promise<RecordBatchResult> {
-  const mongooseDocEvents = events.map((event) =>
-    event instanceof EventLog ? event : new EventLog(event as IEventLog),
-  );
-  let session: ClientSession | null = null;
-  let sessionStarted = false;
-  try {
-    session = await startTrackedSession();
-    sessionStarted = true;
-    await EventLog.recordBatchWithCheckpoint(mongooseDocEvents, checkpointLedger);
-    return { inserted: mongooseDocEvents.map((e) => e.toObject() as IEventLog), checkpointLedger };
-  } catch (error) {
-    if (sessionStarted && session) {
-      await session.abortTransaction();
-    }
-    throw error;
-  } finally {
-    if (session) {
-      session.endSession();
-    }
-  }
+  return EventLog.recordBatchWithCheckpoint(events, checkpointLedger, network);
 }
 
-export async function recordProcessedLedger(ledger: number): Promise<void> {
-  logger.info(`[EventLogService] recordProcessedLedger invoked for ledger ${ledger}`);
+export async function recordProcessedLedger(
+  ledger: number,
+  network = env.STELLAR_NETWORK,
+): Promise<void> {
+  await IndexerStatus.updateOne(
+    { network },
+    { $max: { lastProcessedLedger: ledger }, $set: { lastProcessedAt: new Date() } },
+    { upsert: true },
+  );
 }
 
 export class EventLogService {
@@ -203,10 +193,10 @@ export class EventLogService {
     }
   }
 
-  async getLastProcessedLedger(eventType?: string): Promise<number> {
+  async getLastProcessedLedger(eventType?: string, network = env.STELLAR_NETWORK): Promise<number> {
     try {
       const last = await EventLog.findOne(
-        eventType ? { eventType, status: 'processed' } : { status: 'processed' },
+        { network, ...(eventType ? { eventType } : {}), status: 'processed' },
         { ledgerSequence: 1 },
         { sort: { ledgerSequence: -1 } },
       );
