@@ -41,6 +41,21 @@ const TERMINAL_STATUSES: ReadonlySet<EscrowStatus> = new Set([
   EscrowStatus.RESOLVED,
 ]);
 
+/** The recorded result of the most recent balance verification (#349). */
+export interface IEscrowBalanceVerification {
+  state: 'match' | 'mismatch' | 'unavailable';
+  checkedAt: Date;
+  /** Locked amount on record, in `assetCode` units. */
+  localAmount: number;
+  /** Contract balance in stroops, as a string so precision survives. */
+  onChainBalance?: string | null;
+  /** Locked amount expressed in stroops, for a like-for-like comparison. */
+  localBalance?: string | null;
+  assetCode: string;
+  /** Why the comparison could not be made, or how it differed. */
+  reason?: string | null;
+}
+
 /** The kind of on‑chain operation a recorded transaction hash represents. */
 export type EscrowTransactionType = 'fund' | 'release' | 'refund';
 
@@ -85,6 +100,8 @@ export interface IEscrow extends Document {
   refundedAt?: Date;
   /** Ledger sequence of the last on‑chain event applied to this record. */
   lastSyncedLedger?: number;
+  /** Result of the most recent asset/balance verification against the contract. */
+  balanceVerification?: IEscrowBalanceVerification;
   /** Reason recorded when the escrow moved to `disputed`. */
   disputeReason?: string;
   /** Expiry, flagging and resolution audit fields for the escrow lifecycle. */
@@ -167,6 +184,21 @@ const EscrowSchema = new Schema<IEscrow>(
     releasedAt: { type: Date },
     refundedAt: { type: Date },
     lastSyncedLedger: { type: Number, min: 0 },
+    balanceVerification: {
+      type: new Schema<IEscrowBalanceVerification>(
+        {
+          state: { type: String, enum: ['match', 'mismatch', 'unavailable'], required: true },
+          checkedAt: { type: Date, required: true, default: Date.now },
+          localAmount: { type: Number, required: true },
+          onChainBalance: { type: String, default: null },
+          localBalance: { type: String, default: null },
+          assetCode: { type: String, required: true, trim: true },
+          reason: { type: String, default: null },
+        },
+        { _id: false },
+      ),
+      default: undefined,
+    },
     disputeReason: { type: String, trim: true },
     expiresAt: { type: Date, index: true },
     expiredAt: { type: Date },
@@ -207,6 +239,7 @@ EscrowSchema.virtual('isSettled').get(function (this: IEscrow) {
 // A given on-chain transaction hash must only ever be recorded once across
 // all escrows, preventing duplicate ingestion by the indexer.
 EscrowSchema.index({ 'transactions.hash': 1 }, { unique: true, sparse: true });
+EscrowSchema.index({ schemaVersion: 1, needsReverify: 1 });
 
 const Escrow: Model<IEscrow> =
   (mongoose.models.Escrow as Model<IEscrow>) || mongoose.model<IEscrow>('Escrow', EscrowSchema);

@@ -21,7 +21,16 @@ import type {
 } from '../src/services/providers/routingProvider';
 import type { ISorobanRpcClient } from '../src/services/providers/sorobanRpcClient';
 
-jest.mock('axios');
+jest.mock('axios', () => {
+  const mockAxios: any = {
+    get: jest.fn(),
+    post: jest.fn(),
+    create: jest.fn(),
+    interceptors: { request: { use: jest.fn() }, response: { use: jest.fn() } },
+  };
+  mockAxios.create.mockReturnValue(mockAxios);
+  return { __esModule: true, default: mockAxios, ...mockAxios };
+});
 jest.mock('../src/config/logger', () => ({
   info: jest.fn(),
   warn: jest.fn(),
@@ -41,6 +50,12 @@ jest.mock('../src/config/stellar', () => ({
   },
   sorobanRpcClient: {},
   createSorobanRpcClient: jest.fn(),
+}));
+
+// The connection handler transitively pulls in eventSchemas -> @stellar/stellar-sdk,
+// whose horizon axios client cannot be constructed under jest once axios is mocked.
+jest.mock('../src/sockets/connectionHandler', () => ({
+  emitDeliveryStatusUpdated: jest.fn(),
 }));
 
 const mockedAxios = axios as jest.Mocked<typeof axios>;

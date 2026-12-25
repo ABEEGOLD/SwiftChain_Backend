@@ -1,13 +1,11 @@
 import { Request, Response, NextFunction } from 'express';
 import httpStatus from 'http-status-codes';
 import { escrowService } from '../services/escrow.service';
+import { contractIdValidationService } from '../services/contractIdValidationService';
 import { syncEscrowFundedEvents } from '../indexer/escrowHandlers';
 import { AppError } from '../utils/AppError';
 import { sendSuccess } from '../utils/responseWrapper';
 import logger from '../config/logger';
-import { escrowVerificationService } from '../services/escrowVerificationService';
-import type { EscrowVerificationRequester } from '../services/escrowVerificationService';
-
 type RequestWithUser = Request & {
   user?: { _id?: unknown; id?: unknown; role?: unknown };
 };
@@ -27,6 +25,20 @@ function getRequester(req: Request): EscrowVerificationRequester {
  * operators (or a scheduled job) trigger a poll of the RPC node for new
  * `escrow_funded` events on demand.
  */
+function requestAuditContext(req: Request, isPublic = false): VerificationAuditContext {
+  const user = (req as Request & { user?: IUser }).user;
+  const authorization = req.headers.authorization;
+  const token =
+    typeof authorization === 'string' ? authorization.replace(/^Bearer\s+/i, '').trim() : null;
+  return {
+    actorId: isPublic ? null : user?._id?.toString() ?? null,
+    actorToken: token && token.length > 0 ? token : null,
+    ip: req.ip ?? null,
+    userAgent: req.get('user-agent') ?? null,
+    public: isPublic,
+  };
+}
+
 export class EscrowController {
   async getByDelivery(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
@@ -64,6 +76,22 @@ export class EscrowController {
     }
   }
 
+  /**
+   * GET /api/v1/escrow/:escrowId/proof
+   *
+   * Return the verified on-chain proof payload for an escrow. Proofs are
+   * served from a short-lived Redis cache keyed by escrow id and fall back to
+   * live verification when the cache is unavailable.
+   */
+  async getProof(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const proof = await escrowProofService.getEscrowProof(req.params.escrowId);
+      sendSuccess(res, proof, 'Escrow proof retrieved successfully', httpStatus.OK);
+    } catch (error) {
+      next(error);
+    }
+  }
+
   async fund(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const {
@@ -82,8 +110,13 @@ export class EscrowController {
           `contract=${contractId} tx=${transactionHash}`,
       );
 
+      // A contract id submitted through the API must exist on this server's network, so an id
+      // from another network (e.g. testnet on mainnet) is refused before the escrow is created.
+      const verifiedContractId =
+        await contractIdValidationService.assertOnConfiguredNetwork(contractId);
+
       const escrow = await escrowService.recordEscrowFunded({
-        contractId,
+        contractId: verifiedContractId,
         deliveryId,
         amount,
         asset,
@@ -94,6 +127,27 @@ export class EscrowController {
       });
 
       sendSuccess(res, { escrow }, 'Escrow funded successfully', httpStatus.CREATED);
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
+   * Return the versioned on-chain verification proof for an escrow.
+   *
+   * @route GET /api/v1/escrows/:id/verify
+   */
+  async verify(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const proof = await eventProofVerificationService.getVerificationProof(req.params.id);
+      sendSuccess(
+        res,
+        proof,
+        proof.verified
+          ? 'Escrow verified on-chain successfully.'
+          : 'Escrow has no on-chain verification proof.',
+        httpStatus.OK,
+      );
     } catch (error) {
       next(error);
     }

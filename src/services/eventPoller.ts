@@ -20,46 +20,60 @@
  * ledger to report indexer lag.
  */
 
-import { createHash } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import { rpc as StellarRpc, xdr } from '@stellar/stellar-sdk';
 import EventLog, { IEventLog } from '../models/EventLog';
-import { stellarConfig } from '../config/stellar';
-import env from '../config/env';
-import { escrowIndexerConfig } from '../config/escrow';
 import { IndexerStatus } from '../models/IndexerStatus';
+import { sorobanRpcClient, stellarConfig } from '../config/stellar';
+import { escrowIndexerConfig } from '../config/escrow';
+import env from '../config/env';
+import { recordBatchWithCheckpoint } from './eventLogService';
+import { contractAbiService } from './contractAbiService';
+import { eventCorrelationService, extractEntityFromRpcEvent } from './eventCorrelationService';
+import {
+  EventFamily,
+  getEventPayloadSchema,
+  validateSorobanEventPayload,
+} from '../validators/eventSchemas';
+import { stellarConfig } from '../config/stellar';
+import { escrowIndexerConfig } from '../config/escrow';
+import env from '../config/env';
 import logger from '../config/logger';
+import prometheusMetricsService from './prometheusMetricsService';
 import { entityIdFromEvent, indexerLog } from '../utils/indexerLog';
 import { nextEventLogRetryAt } from '../utils/eventLogBackoff';
 import { computeEventHashFromRpcEvent } from '../utils/eventHash';
 import { handleEscrowFundedEvent } from '../indexer/escrowHandlers';
 import { eventCorrelationService, extractEntityFromRpcEvent } from './eventCorrelationService';
+import prometheusMetricsService from './prometheusMetricsService';
 import { eventFeedService } from './eventFeedService';
+import prometheusMetricsService from './prometheusMetricsService';
 import type { SorobanGetEventsRequest } from './providers/sorobanRpcClient';
+import { RpcCycleBudget, RpcTimeoutError } from './providers/rpcTimeoutBudget';
+import prometheusMetricsService from './prometheusMetricsService';
 import { defaultSorobanRpcClient } from './providers/adapters';
+import prometheusMetricsService from './prometheusMetricsService';
 import { contractAbiService } from './contractAbiService';
 import {
-  EventPayloadValidationError,
+  eventPayloadSchemas,
   getEventPayloadSchema,
   validateSorobanEventPayload,
 } from '../validators/eventSchemas';
 import type { EventFamily } from '../validators/eventSchemas';
 
-export async function resolveStartLedger(): Promise<number> {
-  const lastFromEventLog = await EventLog.findOne(
-    {},
-    { ledgerSequence: 1 },
-    { sort: { ledgerSequence: -1 }, lean: true },
-  );
-  if (!lastFromEventLog) {
-    logger.warn(
-      `[EventPoller] No event log entries found; starting from stellar network initial ledger ${stellarConfig.initialLedger}`,
-    );
-    return stellarConfig.initialLedger;
-  }
-  logger.debug(
-    `[EventPoller] Resolved start ledger from event log: ${lastFromEventLog.ledgerSequence + 1}`,
-  );
-  return lastFromEventLog.ledgerSequence + 1;
+import { ledgerRange } from './eventPollerRanges';
+import { guardPayload } from './eventPayloadGuard';
+
+export async function resolveStartLedger(
+  network: string = env.STELLAR_NETWORK,
+  initial = stellarConfig.initialLedger,
+): Promise<number> {
+  const checkpoint = await IndexerStatus.findOne({ network }).lean();
+  return checkpoint ? checkpoint.lastProcessedLedger + 1 : initial;
+}
+
+export function clampColdStartLedger(configuredLedger: number, networkHead: number): number {
+  return Math.min(Math.max(0, configuredLedger), Math.max(0, networkHead));
 }
 
 export function compareEventOrder(
@@ -70,6 +84,57 @@ export function compareEventOrder(
     return a.ledger - b.ledger;
   }
   return a.txHash.localeCompare(b.txHash);
+}
+
+export async function poll(): Promise<void> {
+  const startLedger = await resolveStartLedger();
+  const cappedBatchSize = Math.min(INDEXER_BATCH_LEDGERS, BATCH_LEDGER_CAP);
+  const endLedger = startLedger + cappedBatchSize - 1;
+  logger.info(
+    `[EventPoller] Polling ledger range ${startLedger}..${endLedger} (batch size ${cappedBatchSize})`,
+  );
+  const response = await sorobanRpcClient.getEvents({
+    startLedger,
+    endLedger,
+    filters: [
+      {
+        type: 'contract',
+        contractIds: [stellarConfig.escrowContractId ?? ''],
+        topics: [[xdr.ScVal.scvSymbol('escrow_funded').toXDR('base64'), '*']],
+      },
+    ],
+  });
+  if (response.events.length === 0) {
+    logger.info(
+      `[EventPoller] No events in ledger range ${startLedger}..${endLedger} — checkpoint unchanged`,
+    );
+    return;
+  }
+  const orderedEvents = response.events.sort(compareEventOrder);
+  const eventsToPersist = orderedEvents.map((event: StellarRpc.Api.EventResponse) => ({
+    eventType: 'escrow' as const,
+    transactionHash: event.txHash,
+    ledgerSequence: event.ledger,
+    contractId: undefined,
+    eventData: { topic: event.topic.map((t) => t.toXDR('base64')), value: event.value },
+    processedAt: null,
+    status: 'pending' as const,
+    errorMessage: null,
+    retries: 0,
+    lastError: null,
+    nextRetryAt: null,
+    deadLetteredAt: null,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  })) as unknown as IEventLog[];
+  const checkpointLedger = endLedger;
+  logger.info(
+    `[EventPoller] Persisting ${eventsToPersist.length} events and advancing checkpoint to ledger ${checkpointLedger}`,
+  );
+  await recordBatchWithCheckpoint(eventsToPersist, checkpointLedger);
+  logger.info(
+    `[EventPoller] Batch persisted and checkpoint advanced to ledger ${checkpointLedger}`,
+  );
 }
 
 export type IndexedEventType = 'delivery' | 'escrow' | 'dispute' | 'reputation' | 'milestone';
@@ -86,6 +151,7 @@ export interface EventPollerOptions {
     getEvents(args: {
       filters: unknown[];
       startLedger?: number;
+      endLedger?: number;
       cursor?: string;
       limit?: number;
     }): Promise<{ events: StellarRpc.Api.EventResponse[]; cursor?: string }>;
@@ -94,8 +160,11 @@ export interface EventPollerOptions {
   contractId: string;
   subscriptions: EventSubscription[];
   intervalMs: number;
+  /** Half-width of the jitter window as a fraction of intervalMs. Range 0-0.5. */
   jitterRatio?: number;
   pageSize: number;
+  batchLedgers?: number;
+  maxPayloadBytes?: number;
   /** Validate decoded payloads with Zod before handler dispatch. Default: true. */
   validatePayloads?: boolean;
   /** Optional pause predicate (defaults to ContractAbiService hard-mismatch pause state). */
@@ -129,13 +198,13 @@ export interface EventReplayer {
 
 const DEFAULT_INTERVAL_MS = 10_000;
 const DEFAULT_PAGE_SIZE = 100;
+const DUPLICATE_KEY_ERROR_CODE = 11000;
 
 export function computeJitteredInterval(baseMs: number, ratio: number): number {
-  const boundedRatio = Math.min(0.5, Math.max(0, ratio));
-  if (boundedRatio === 0) return baseMs;
-
-  const variation = baseMs * boundedRatio;
-  return Math.round(baseMs - variation + Math.random() * variation * 2);
+  const safeRatio = Number.isFinite(ratio) ? Math.min(0.5, Math.max(0, ratio)) : 0;
+  if (safeRatio === 0 || baseMs <= 0) return baseMs;
+  const offset = (Math.random() * 2 - 1) * safeRatio * baseMs;
+  return Math.round(baseMs + offset);
 }
 
 /** Topic filter key as the RPC node expects it: the base64 XDR of the symbol. */
@@ -194,6 +263,7 @@ export class EventPoller implements EventReplayer {
   private readonly batchSize: number;
   private timer: ReturnType<typeof setInterval> | null = null;
   private inFlight: Promise<void> | null = null;
+  private consecutiveEmptyRuns = 0;
 
   constructor(options: EventPollerOptions) {
     this.options = options;
@@ -218,13 +288,17 @@ export class EventPoller implements EventReplayer {
   /** Begin polling on the configured interval. Idempotent. */
   start(): void {
     if (this.timer) return;
-    this.timer = setInterval(
-      () => {
-        void this.runCycle();
-      },
-      computeJitteredInterval(this.options.intervalMs, this.jitterRatio),
-    );
-    void this.runCycle();
+    const schedule = (): void => {
+      if (this.timer === null) return;
+      const interval = computeJitteredInterval(this.currentIntervalMs(), this.jitterRatio);
+      prometheusMetricsService.recordIndexerPollState(interval, this.consecutiveEmptyRuns);
+      this.timer = setTimeout(() => {
+        void this.runCycle().finally(schedule);
+      }, interval);
+    };
+    this.timer = setTimeout(() => {
+      void this.runCycle().finally(schedule);
+    }, 0);
   }
 
   /** Stop scheduling new cycles. A cycle already in flight runs to completion. */
@@ -239,6 +313,8 @@ export class EventPoller implements EventReplayer {
    */
   async pollOnce(): Promise<PollCycleResult> {
     const { network, rpc } = this.options;
+    const correlationId = randomUUID();
+    const budget = new RpcCycleBudget(env.INDEXER_CYCLE_BUDGET_MS, env.RPC_CALL_TIMEOUT_MS);
 
     if (this.isPaused()) {
       const checkpoint = await IndexerStatus.findOne({ network }).lean();
@@ -257,14 +333,59 @@ export class EventPoller implements EventReplayer {
       };
     }
 
-    const latest = await rpc.getLatestLedger();
-    const toLedger = latest.sequence;
+    const { sequence: head } = await rpc.getLatestLedger();
+    const from = await resolveStartLedger(network, head);
+    const result = await this.ingestRange(from, head, head);
+    if (result.toLedger >= from) {
+      await IndexerStatus.updateOne(
+        { network },
+        { $max: { lastProcessedLedger: result.toLedger }, $set: { lastProcessedAt: new Date() } },
+        { upsert: true },
+      );
+      indexerLog(
+        'debug',
+        '[EventPoller] Checkpoint advanced',
+        { ledgerSeq: result.toLedger, contractId: this.options.contractId },
+        { network, previousLedger: from - 1 },
+      );
+    }
+    indexerLog(
+      result.fetched > 0 ? 'info' : 'debug',
+      '[EventPoller] Cycle complete',
+      { ledgerSeq: result.toLedger, contractId: this.options.contractId },
+      { network, ...result },
+    );
+    return result;
+  }
 
-    const checkpoint = await IndexerStatus.findOne({ network }).lean();
-    // With no checkpoint yet, begin at the head rather than replaying history.
-    const fromLedger = checkpoint ? checkpoint.lastProcessedLedger + 1 : toLedger;
+  async backfillContext(from: number, to: number): Promise<{ key: string; head: number }> {
+    if (this.isPaused()) throw new Error('Indexer ingestion paused');
+    const { network, contractId, subscriptions, rpc } = this.options;
+    const topics = subscriptions.map((item) => item.topic).sort();
+    return {
+      key: JSON.stringify([network, contractId, topics, from, to]),
+      head: (await rpc.getLatestLedger()).sequence,
+    };
+  }
 
-    const { contractId } = this.options;
+  /** Shared bounded ingestion. Only the caller owns checkpoint advancement. */
+  async ingestRange(
+    from: number,
+    to: number,
+    head: number,
+    dryRun = false,
+  ): Promise<PollCycleResult> {
+    const { network, contractId } = this.options;
+    const range = ledgerRange(
+      from,
+      to,
+      head,
+      this.options.batchLedgers ?? env.INDEXER_BATCH_LEDGERS,
+    );
+    const { fromLedger, toLedger } = range ?? {
+      fromLedger: from,
+      toLedger: Math.min(from - 1, to, head),
+    };
     const result: PollCycleResult = {
       fromLedger,
       toLedger,
@@ -273,13 +394,16 @@ export class EventPoller implements EventReplayer {
       duplicates: 0,
       failed: 0,
     };
+    const updateEmptyState = (): void => {
+      this.consecutiveEmptyRuns = result.fetched === 0 ? this.consecutiveEmptyRuns + 1 : 0;
+      prometheusMetricsService.recordIndexerPollState(this.currentIntervalMs(), this.consecutiveEmptyRuns);
+    };
 
-    if (fromLedger > toLedger) {
-      eventFeedService.advanceLedger(toLedger);
+    if (!range) {
       indexerLog(
         'debug',
         '[EventPoller] No new ledgers to ingest',
-        { ledgerSeq: toLedger, contractId },
+        { ledgerSeq: toLedger, contractId, correlationId },
         { network, fromLedger, toLedger },
       );
       return result;
@@ -288,13 +412,14 @@ export class EventPoller implements EventReplayer {
     indexerLog(
       'debug',
       '[EventPoller] Ingesting ledger range',
-      { ledgerSeq: fromLedger, contractId },
+      { ledgerSeq: fromLedger, contractId, correlationId },
       { network, fromLedger, toLedger },
     );
 
     let batch: Array<{ subscription: EventSubscription; event: StellarRpc.Api.EventResponse }> = [];
     for await (const event of this.fetchEvents(fromLedger, toLedger)) {
       result.fetched += 1;
+      if (dryRun) continue;
 
       const subscription = this.subscriptionForEvent(event);
       if (!subscription) continue;
@@ -305,37 +430,24 @@ export class EventPoller implements EventReplayer {
         for (const outcome of outcomes) result[outcome] += 1;
         batch = [];
       }
+      throw error;
     }
 
     if (batch.length > 0) {
-      const outcomes = await this.ingestBatch(batch);
+      const outcomes = await this.ingestBatch(batch, correlationId);
       for (const outcome of outcomes) result[outcome] += 1;
     }
 
-    await IndexerStatus.updateOne(
-      { network },
-      { $set: { lastProcessedLedger: toLedger, lastProcessedAt: new Date() } },
-      { upsert: true },
-    );
-
-    eventFeedService.advanceLedger(toLedger);
-
-    indexerLog(
-      'debug',
-      '[EventPoller] Checkpoint advanced',
-      { ledgerSeq: toLedger, contractId },
-      { network, previousLedger: fromLedger - 1 },
-    );
-
-    // An idle cycle runs every interval, so it is only worth a routine line.
-    indexerLog(
-      result.fetched > 0 ? 'info' : 'debug',
-      '[EventPoller] Cycle complete',
-      { ledgerSeq: toLedger, contractId },
-      { network, ...result },
-    );
-
     return result;
+  }
+
+  private currentIntervalMs(): number {
+    return computeEmptyBackoff(
+      this.options.intervalMs,
+      this.consecutiveEmptyRuns,
+      env.INDEXER_EMPTY_BACKOFF_THRESHOLD,
+      env.INDEXER_MAX_EMPTY_BACKOFF_MS,
+    );
   }
 
   /**
@@ -401,6 +513,7 @@ export class EventPoller implements EventReplayer {
   private async *fetchEvents(
     fromLedger: number,
     toLedger: number,
+    budget?: RpcCycleBudget,
   ): AsyncGenerator<StellarRpc.Api.EventResponse> {
     const { rpc } = this.options;
     let cursor: string | undefined;
@@ -409,7 +522,12 @@ export class EventPoller implements EventReplayer {
       const page = await rpc.getEvents(
         cursor
           ? { filters: this.filters, cursor, limit: this.batchSize }
-          : { filters: this.filters, startLedger: fromLedger, limit: this.batchSize },
+          : {
+              filters: this.filters,
+              startLedger: fromLedger,
+              endLedger: toLedger + 1,
+              limit: this.batchSize,
+            },
       );
 
       if (page.events.length === 0) return;
@@ -417,11 +535,15 @@ export class EventPoller implements EventReplayer {
       for (const event of page.events) {
         // Events arrive in ledger order, so the first event past the window ends the cycle.
         if (event.ledger > toLedger) return;
-        yield event;
+        if (event.ledger >= fromLedger) yield event;
       }
 
       // A cursor that does not advance would page forever.
-      if (page.cursor === cursor) return;
+      if (!page.cursor) {
+        if (page.events.length >= this.batchSize) throw new Error('Missing event page cursor');
+        return;
+      }
+      if (page.cursor === cursor) throw new Error('Stalled event page cursor');
       cursor = page.cursor;
     }
   }
@@ -438,8 +560,34 @@ export class EventPoller implements EventReplayer {
    * `pending` by an interrupted earlier cycle is processed again, which is why
    * handlers must be idempotent.
    */
+  private async ingest(
+    subscription: EventSubscription,
+    event: StellarRpc.Api.EventResponse,
+  ): Promise<EventOutcome> {
+    const { eventType, handle, topic } = subscription;
+    const transactionHash = event.txHash;
+    const payloadHash = computeEventPayloadHash(event);
+    const eventHash = computeEventHashFromRpcEvent(event, this.options.contractId);
+    const context = {
+      ledgerSeq: event.ledger,
+      eventType,
+      contractId: this.options.contractId,
+      entityId: entityIdFromEvent(event),
+    };
+
+    const existing = await EventLog.findOne({ transactionHash, eventType }).lean();
+    if (existing) {
+      const recordedHash = (existing.eventData as { payloadHash?: string } | null | undefined)
+        ?.payloadHash;
+      if (recordedHash && recordedHash !== payloadHash) {
+        prometheusMetricsService.recordIndexerIngestionError();
+        logger.error(
+          `[EventPoller] Conflicting late replay rejected — type=${eventType} tx=${transactionHash} ` +
+            `ledger=${event.ledger}`,
+        );
   private async ingestBatch(
     events: Array<{ subscription: EventSubscription; event: StellarRpc.Api.EventResponse }>,
+    correlationId: string | null = null,
   ): Promise<EventOutcome[]> {
     const keyFor = (eventType: string, transactionHash: string): string =>
       JSON.stringify([eventType, transactionHash]);
@@ -488,13 +636,21 @@ export class EventPoller implements EventReplayer {
               $setOnInsert: {
                 eventType: subscription.eventType,
                 transactionHash: event.txHash,
+                network: this.options.network,
                 ledgerSequence: event.ledger,
                 contractId: this.options.contractId,
                 eventHash,
                 eventData: {
+                  ...guardPayload(
+                    event.value?.toXDR?.('base64') ?? '',
+                    this.options.maxPayloadBytes ?? env.INDEXER_MAX_PAYLOAD_BYTES,
+                    event.txHash,
+                    subscription.topic,
+                  ),
                   eventId: event.id,
                   ledgerClosedAt: event.ledgerClosedAt,
                   payloadHash,
+                  inSuccessfulContractCall: event.inSuccessfulContractCall,
                 },
                 status: 'pending',
                 processedAt: null,
@@ -537,7 +693,56 @@ export class EventPoller implements EventReplayer {
         eventType,
         contractId: this.options.contractId,
         entityId: entityIdFromEvent(event),
+        correlationId,
+        eventId:
+          uniqueEvents.get(key)?.eventHash ??
+          computeEventHashFromRpcEvent(event, this.options.contractId),
       };
+
+      const prepared = uniqueEvents.get(key);
+      if (!prepared) {
+        throw new Error(`Missing prepared event data for transaction ${transactionHash}`);
+      }
+      const { payloadHash, eventHash } = prepared;
+      const recordedPayloadHash = (record.eventData as { payloadHash?: string } | null)
+        ?.payloadHash;
+      if (recordedPayloadHash && recordedPayloadHash !== payloadHash) {
+        prometheusMetricsService.recordIndexerIngestionError();
+        logger.error(
+          `[EventPoller] Conflicting late replay rejected — type=${eventType} tx=${transactionHash} ` +
+            `ledger=${event.ledger}`,
+        );
+        throw new ConflictingEventReplayError(
+          transactionHash,
+          eventType,
+          recordedPayloadHash,
+          payloadHash,
+        );
+      }
+      if (existing.status !== 'pending') {
+        indexerLog('debug', '[EventPoller] Duplicate event skipped', context, {
+          topic,
+          transactionHash,
+          recordedStatus: existing.status,
+        });
+        return 'duplicates';
+      }
+    }
+
+    if (!existing) {
+      try {
+        await EventLog.create({
+          eventType,
+          transactionHash,
+          ledgerSequence: event.ledger,
+          contractId: this.options.contractId,
+          eventData: {
+            eventId: event.id,
+            ledgerClosedAt: event.ledgerClosedAt,
+            payloadHash,
+          },
+          eventHash,
+          status: 'pending',
 
       if (record.status !== 'pending') {
         const prepared = uniqueEvents.get(key);
@@ -564,20 +769,65 @@ export class EventPoller implements EventReplayer {
         continue;
       }
 
-      const prepared = uniqueEvents.get(key);
-      if (!prepared) {
-        throw new Error(`Missing prepared event data for transaction ${transactionHash}`);
-      }
-      const { payloadHash, eventHash } = prepared;
-      const recordedPayloadHash = (record.eventData as { payloadHash?: string } | null)
-        ?.payloadHash;
-      if (recordedPayloadHash && recordedPayloadHash !== payloadHash) {
-        throw new ConflictingEventReplayError(
+      if (event.inSuccessfulContractCall === false) {
+        const revertReason = 'Contract call reverted on-chain (inSuccessfulContractCall=false)';
+        record.status = 'failed';
+        statusUpdates.set(key, {
+          _id: record._id,
+          update: {
+            status: 'failed',
+            errorMessage: revertReason,
+            lastError: revertReason,
+            nextRetryAt: null,
+          },
+        });
+
+        const target = extractEntityFromRpcEvent(eventType, event);
+        if (target) {
+          try {
+            await eventCorrelationService.recordCorrelation({
+              contractId: this.options.contractId,
+              transactionHash,
+              ledgerSequence: event.ledger,
+              eventType,
+              eventHash,
+              eventLogId: record._id,
+              topic: target.topic ?? topic,
+              entityType: target.entityType,
+              entityId: target.entityId,
+              metadata: {
+                eventId: event.id,
+                ledgerClosedAt: event.ledgerClosedAt,
+                reverted: true,
+                inSuccessfulContractCall: false,
+              },
+            });
+          } catch (error) {
+            indexerLog('error', '[EventPoller] Reverted event correlation failed', context, {
+              topic,
+              transactionHash,
+              error: error instanceof Error ? error.message : String(error),
+            });
+          }
+        }
+
+        prometheusMetricsService.recordIndexerEventFailed(eventType);
+        indexerLog('warn', '[EventPoller] Reverted contract event skipped', context, {
+          topic,
           transactionHash,
-          eventType,
-          recordedPayloadHash,
-          payloadHash,
-        );
+        });
+        outcomes.push('failed');
+        continue;
+      }
+
+      if (record.status !== 'pending') {
+        indexerLog('debug', '[EventPoller] Duplicate event skipped', context, {
+          topic,
+          transactionHash,
+          recordedStatus: record.status,
+        });
+        outcomes.push('duplicates');
+        continue;
       }
 
       indexerLog('debug', '[EventPoller] Dispatching event to handler', context, {
@@ -600,7 +850,7 @@ export class EventPoller implements EventReplayer {
             eventType,
             eventHash,
             eventLogId: record._id,
-            topic,
+            topic: target.topic ?? topic,
             entityType: target.entityType,
             entityId: target.entityId,
             metadata: {
@@ -646,6 +896,7 @@ export class EventPoller implements EventReplayer {
           _id: record._id,
           update: { status: 'processed', processedAt: record.processedAt, eventHash },
         });
+        prometheusMetricsService.recordIndexerEventProcessed(eventType);
         indexerLog('debug', '[EventPoller] Event processed', context, { topic, transactionHash });
         outcomes.push('processed');
       } catch (error) {
@@ -660,19 +911,23 @@ export class EventPoller implements EventReplayer {
             nextRetryAt: nextEventLogRetryAt(1),
           },
         });
+        prometheusMetricsService.recordIndexerEventFailed(eventType);
         if (error instanceof EventPayloadValidationError) {
+          prometheusMetricsService.recordIndexerIngestionError();
           logger.error(
+          indexerLog(
+            'error',
             '[EventPoller] Event payload validation failed — skipping handler dispatch',
+            context,
             {
-              eventType,
               topic,
               transactionHash,
-              ledger: event.ledger,
-              issues: error.issues,
+              issues: JSON.stringify(error.issues),
               error: errorMessage,
             },
           );
         } else {
+          prometheusMetricsService.recordIndexerEventFailed(eventType);
           indexerLog('error', '[EventPoller] Handler failed', context, {
             topic,
             transactionHash,
@@ -683,6 +938,49 @@ export class EventPoller implements EventReplayer {
       }
     }
 
+    indexerLog('debug', '[EventPoller] Dispatching event to handler', context, {
+      topic,
+      transactionHash,
+      resumed: existing !== null,
+    });
+
+    try {
+      await handle(event);
+      await EventLog.updateOne(
+        { transactionHash, eventType },
+        { $set: { status: 'processed', processedAt: new Date(), eventHash } },
+      );
+
+      // Populate the event correlation index for tx/ledger -> off-chain entity lookups (#334).
+      const target = extractEntityFromRpcEvent(eventType, event);
+      if (target) {
+        await eventCorrelationService.recordCorrelation({
+          contractId: this.options.contractId,
+          transactionHash,
+          ledgerSequence: event.ledger,
+          eventType,
+          eventHash,
+          topic,
+          entityType: target.entityType,
+          entityId: target.entityId,
+          metadata: { eventId: event.id, payloadHash },
+        });
+      }
+
+      indexerLog('debug', '[EventPoller] Event processed', context, { topic, transactionHash });
+      return 'processed';
+    } catch (error) {
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      await EventLog.updateOne(
+        { transactionHash, eventType },
+        {
+          $set: {
+            status: 'failed',
+            errorMessage,
+            lastError: errorMessage,
+            nextRetryAt: nextEventLogRetryAt(1),
+          },
+        },
     if (statusUpdates.size > 0) {
       await EventLog.bulkWrite(
         [...statusUpdates.values()].map(({ _id, update }) => ({
@@ -702,6 +1000,7 @@ export class EventPoller implements EventReplayer {
         .then(
           () => undefined,
           (error: unknown) => {
+            prometheusMetricsService.recordIndexerIngestionError();
             indexerLog(
               'error',
               '[EventPoller] Cycle failed',
@@ -725,21 +1024,32 @@ export class EventPoller implements EventReplayer {
 
 let activePoller: EventPoller | null = null;
 
-const createDefaultPoller = (): EventPoller => {
+export const createDefaultPoller = (topics?: string[]): EventPoller => {
   const { contractId, fundedEventTopic } = escrowIndexerConfig;
 
+  const subscriptions = [...new Set(topics ?? [fundedEventTopic])].map(
+    (topic): EventSubscription => {
+      if (topic === fundedEventTopic)
+        return {
+          eventType: 'escrow',
+          topic,
+          handle: (event) => handleEscrowFundedEvent(event, contractId),
+        };
+      // Schema-known historical topics without a live handler are indexed only.
+      const family = (Object.keys(eventPayloadSchemas) as EventFamily[]).find((name) =>
+        Object.prototype.hasOwnProperty.call(eventPayloadSchemas[name], topic),
+      );
+      if (!family) throw new Error('Unregistered topic: ' + topic);
+      return { eventType: family, topic, handle: async () => undefined };
+    },
+  );
   return new EventPoller({
     rpc: defaultSorobanRpcClient,
     network: env.STELLAR_NETWORK,
     contractId,
-    subscriptions: [
-      {
-        eventType: 'escrow',
-        topic: fundedEventTopic,
-        handle: (event) => handleEscrowFundedEvent(event, contractId),
-      },
-    ],
+    subscriptions,
     intervalMs: DEFAULT_INTERVAL_MS,
+    jitterRatio: env.INDEXER_POLL_JITTER_RATIO,
     pageSize: DEFAULT_PAGE_SIZE,
   });
 };

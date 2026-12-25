@@ -1,4 +1,5 @@
 import { Address, StrKey, scValToNative, xdr } from '@stellar/stellar-sdk';
+import type { rpc as StellarRpc } from '@stellar/stellar-sdk';
 import { z } from 'zod';
 import { stellarConfig } from '../config/stellar';
 import logger from '../config/logger';
@@ -46,6 +47,16 @@ export type EscrowContractState = z.infer<typeof escrowStateSchema>;
 export type DeliveryContractState = z.infer<typeof deliveryStateSchema>;
 export type DisputeContractState = z.infer<typeof disputeStateSchema>;
 export type ReputationContractState = z.infer<typeof reputationStateSchema>;
+
+/**
+ * A validated contract-state value plus the ledger metadata of the entry it
+ * was read from. `lastModifiedLedgerSeq` is optional because some test doubles
+ * omit it; when present it is a non-negative integer ledger sequence.
+ */
+export interface ContractStateSnapshot<T> {
+  state: T;
+  lastModifiedLedgerSeq?: number;
+}
 
 export class ContractStateNotFoundError extends Error {
   constructor() {
@@ -133,7 +144,7 @@ export class ContractStateService {
 
   constructor(
     client: ISorobanRpcClient = defaultSorobanRpcClient,
-    cacheTtlMs = stellarConfig.sorobanStateCacheTtlMs,
+    cacheTtlMs: number = stellarConfig.sorobanStateCacheTtlMs ?? 5_000,
   ) {
     if (!Number.isFinite(cacheTtlMs) || cacheTtlMs < 0 || cacheTtlMs > 300_000) {
       throw new Error('Contract state cache TTL must be between 0 and 300000 milliseconds.');
@@ -142,24 +153,35 @@ export class ContractStateService {
     this.cacheTtlMs = cacheTtlMs;
   }
 
+  public clearCache(): void {
+    this.cache.clear();
+  }
+
   public getEscrowState(key: xdr.LedgerKey): Promise<EscrowContractState> {
     return this.getState(key, 'escrow', escrowStateSchema);
   }
 
-  public getDeliveryState(key: xdr.LedgerKey): Promise<DeliveryContractState> {
-    return this.getState(key, 'delivery', deliveryStateSchema);
+  public async getDeliveryState(key: xdr.LedgerKey): Promise<DeliveryContractState> {
+    return (await this.getStateEntry(key, 'delivery', deliveryStateSchema)).state;
   }
 
-  public getDisputeState(key: xdr.LedgerKey): Promise<DisputeContractState> {
-    return this.getState(key, 'dispute', disputeStateSchema);
+  public async getDisputeState(key: xdr.LedgerKey): Promise<DisputeContractState> {
+    return (await this.getStateEntry(key, 'dispute', disputeStateSchema)).state;
   }
 
-  public getReputationState(key: xdr.LedgerKey): Promise<ReputationContractState> {
-    return this.getState(key, 'reputation', reputationStateSchema);
+  public async getReputationState(key: xdr.LedgerKey): Promise<ReputationContractState> {
+    return (await this.getStateEntry(key, 'reputation', reputationStateSchema)).state;
   }
 
   /** Read the raw parsed ledger entry, distinguishing a missing key from RPC errors. */
   public async getLedgerEntry(key: xdr.LedgerKey): Promise<xdr.LedgerEntryData> {
+    const entry = await this.getLedgerEntryResult(key);
+    return entry.val;
+  }
+
+  private async getLedgerEntryResult(
+    key: xdr.LedgerKey,
+  ): Promise<StellarRpc.Api.LedgerEntryResult> {
     if (!this.client.getLedgerEntries) {
       throw new ContractStateReadError(
         'The configured Soroban RPC client does not support ledger entry reads.',
@@ -178,20 +200,22 @@ export class ContractStateService {
     }
     const entry = response.entries[0];
     if (!entry) throw new ContractStateNotFoundError();
-    return entry.val;
+    return entry;
   }
 
-  private getState<T extends z.ZodTypeAny>(
+  private getStateEntry<T extends z.ZodTypeAny>(
     key: xdr.LedgerKey,
     kind: string,
     schema: T,
   ): Promise<z.infer<T>> {
-    const cacheKey = `${kind}:${key.toXDR('base64')}`;
+    const cacheKey = `${stellarConfig.network}:${kind}:${key.toXDR('base64')}`;
     const existing = this.cache.get(cacheKey);
-    if (existing && existing.expiresAt > Date.now()) return existing.value as Promise<z.infer<T>>;
+    if (existing && existing.expiresAt > Date.now()) {
+      return existing.value as Promise<ContractStateSnapshot<z.infer<T>>>;
+    }
     if (existing) this.cache.delete(cacheKey);
 
-    const pending = this.readAndValidateState(key, schema);
+    const pending = this.readAndValidateEntry(key, schema);
     if (this.cacheTtlMs > 0) {
       while (this.cache.size >= MAX_CACHE_ENTRIES) {
         const oldestKey = this.cache.keys().next().value;
@@ -207,14 +231,14 @@ export class ContractStateService {
     return pending;
   }
 
-  private async readAndValidateState<T extends z.ZodTypeAny>(
+  private async readAndValidateEntry<T extends z.ZodTypeAny>(
     key: xdr.LedgerKey,
     schema: T,
-  ): Promise<z.infer<T>> {
-    const ledgerEntry = await this.getLedgerEntry(key);
+  ): Promise<ContractStateSnapshot<z.infer<T>>> {
+    const ledgerEntry = await this.getLedgerEntryResult(key);
     let nativeValue: unknown;
     try {
-      nativeValue = normalizeSorobanValue(scValToNative(ledgerEntry.contractData().val()));
+      nativeValue = normalizeSorobanValue(scValToNative(ledgerEntry.val.contractData().val()));
     } catch (error) {
       throw new ContractStateMalformedError(
         'Ledger entry is not a decodable Soroban contract-data value.',
@@ -228,7 +252,15 @@ export class ContractStateService {
         parsed.error,
       );
     }
-    return parsed.data;
+    const lastModified = ledgerEntry.lastModifiedLedgerSeq;
+    const lastModifiedLedgerSeq =
+      typeof lastModified === 'number' && Number.isInteger(lastModified) && lastModified >= 0
+        ? lastModified
+        : undefined;
+    return {
+      state: parsed.data,
+      ...(lastModifiedLedgerSeq !== undefined ? { lastModifiedLedgerSeq } : {}),
+    };
   }
 }
 

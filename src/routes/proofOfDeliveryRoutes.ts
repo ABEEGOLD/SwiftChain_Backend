@@ -5,6 +5,7 @@ import authenticate from '../middleware/authenticate';
 import {
   uploadProofOfDeliveryHandler,
   getProofOfDeliveryHandler,
+  verifyProofOfDeliveryHandler,
   shareProofOfDeliveryHandler,
   getSharedProofOfDeliveryHandler,
   revokeProofShareLinkHandler,
@@ -36,6 +37,26 @@ const upload = multer({
   },
 });
 
+/**
+ * @openapi
+ * /v1/deliveries/proof/share/{shareId}:
+ *   get:
+ *     tags: [Deliveries]
+ *     summary: View a shared proof-of-delivery record using a public share link
+ *     parameters:
+ *       - in: path
+ *         name: shareId
+ *         required: true
+ *         schema:
+ *           type: string
+ *     responses:
+ *       200:
+ *         description: Shared proof of delivery retrieved
+ *       404:
+ *         $ref: '#/components/responses/NotFound'
+ *       410:
+ *         description: Share link expired or revoked
+ */
 router.get('/proof/share/:shareId', getSharedProofOfDeliveryHandler);
 
 router.use(authenticate);
@@ -49,12 +70,63 @@ router.post('/:id/proof-of-delivery', upload.single('file'), uploadProofOfDelive
 
 /**
  * @route   GET /api/v1/deliveries/:id/proof-of-delivery
- * @desc    Fetch the proof-of-delivery record for a delivery
- * @access  Authenticated
+ * @desc    Fetch the proof-of-delivery record (with handoff confirmation
+ *          and completion attestation) for a delivery
+ * @access  Delivery participants, or an admin
  */
 router.get('/:id/proof-of-delivery', getProofOfDeliveryHandler);
 
+/**
+ * @openapi
+ * /v1/deliveries/{id}/proof/share:
+ *   post:
+ *     tags: [Deliveries]
+ *     summary: Create a public share link for a delivery's proof of delivery
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema:
+ *           type: string
+ *     responses:
+ *       201:
+ *         description: Share link created
+ *       401:
+ *         $ref: '#/components/responses/Unauthorized'
+ *       404:
+ *         $ref: '#/components/responses/NotFound'
+ */
 router.post('/:id/proof/share', shareProofOfDeliveryHandler);
+
+/**
+ * @openapi
+ * /v1/deliveries/{id}/proof/share/{shareId}:
+ *   delete:
+ *     tags: [Deliveries]
+ *     summary: Revoke a proof-of-delivery share link
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema:
+ *           type: string
+ *       - in: path
+ *         name: shareId
+ *         required: true
+ *         schema:
+ *           type: string
+ *     responses:
+ *       200:
+ *         description: Share link revoked
+ *       401:
+ *         $ref: '#/components/responses/Unauthorized'
+ *       404:
+ *         $ref: '#/components/responses/NotFound'
+ */
 router.delete('/:id/proof/share/:shareId', revokeProofShareLinkHandler);
 
 export default router;

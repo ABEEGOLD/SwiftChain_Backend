@@ -157,6 +157,7 @@ describe('Indexer RPC Chaos Tests (#326)', () => {
       rpc: rpc.asRpcClient(),
       network: NETWORK,
       contractId: CONTRACT_ID,
+      validatePayloads: false,
       subscriptions: [
         {
           eventType: 'escrow',
@@ -168,11 +169,28 @@ describe('Indexer RPC Chaos Tests (#326)', () => {
       ],
       intervalMs: 40,
       pageSize: 10,
+      validatePayloads: false,
     });
 
     // start() invokes runCycle() internally — timeout must be caught cleanly (no unhandledRejection)
     poller.start();
-    await new Promise((resolve) => setTimeout(resolve, 120));
+    const deadline = Date.now() + 10_000;
+    let lastProcessedLedger: number | undefined;
+    while (Date.now() < deadline) {
+      lastProcessedLedger = (await IndexerStatus.findOne({ network: NETWORK }).lean())
+        ?.lastProcessedLedger;
+      if (processed.length >= 2 && lastProcessedLedger === 105) break;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    // Wait for the retry cycle to land instead of a fixed sleep: under load
+    // 120ms is not always enough, and a late cycle would leak into the
+    // next test's checkpoint.
+    const deadline = Date.now() + 10_000;
+    const deadline = Date.now() + 2_000;
+    while (Date.now() < deadline) {
+      const checkpoint = await IndexerStatus.findOne({ network: NETWORK }).lean();
+      if (processed.length === 2 && checkpoint?.lastProcessedLedger === 105) break;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
     poller.stop();
 
     expect(processed).toEqual(['tx-101', 'tx-102']);
@@ -201,6 +219,7 @@ describe('Indexer RPC Chaos Tests (#326)', () => {
       rpc: rpc.asRpcClient(),
       network: NETWORK,
       contractId: CONTRACT_ID,
+      validatePayloads: false,
       subscriptions: [
         {
           eventType: 'escrow',
@@ -212,6 +231,7 @@ describe('Indexer RPC Chaos Tests (#326)', () => {
       ],
       intervalMs: 60_000,
       pageSize: 2,
+      validatePayloads: false,
     });
 
     await expect(poller.pollOnce()).rejects.toThrow(/ECONNRESET/);
@@ -270,6 +290,7 @@ describe('Indexer RPC Chaos Tests (#326)', () => {
       rpc: failoverRpc,
       network: NETWORK,
       contractId: CONTRACT_ID,
+      validatePayloads: false,
       subscriptions: [
         {
           eventType: 'escrow',
@@ -281,6 +302,7 @@ describe('Indexer RPC Chaos Tests (#326)', () => {
       ],
       intervalMs: 60_000,
       pageSize: 10,
+      validatePayloads: false,
     });
 
     // Three consecutive failures trip the circuit breaker

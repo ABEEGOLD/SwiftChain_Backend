@@ -167,6 +167,7 @@ describe('EventCorrelationService & APIs (#334)', () => {
       rpc,
       network: 'testnet',
       contractId: CONTRACT_ID,
+      validatePayloads: false,
       subscriptions: [
         {
           eventType: 'delivery',
@@ -187,6 +188,7 @@ describe('EventCorrelationService & APIs (#334)', () => {
       ],
       intervalMs: 60_000,
       pageSize: 100,
+      validatePayloads: false,
     });
 
     const summary = await poller.pollOnce();

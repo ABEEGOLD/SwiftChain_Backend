@@ -141,9 +141,11 @@ const createPoller = (rpc: ISorobanRpcClient, subscriptions: EventSubscription[]
     rpc,
     network: NETWORK,
     contractId: CONTRACT_ID,
+    validatePayloads: false,
     subscriptions,
     intervalMs: 60_000,
     pageSize: 100,
+    validatePayloads: false,
   });
 
 // ─── Tests ─────────────────────────────────────────────────────────────────────

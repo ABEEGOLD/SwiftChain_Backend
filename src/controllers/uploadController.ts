@@ -1,6 +1,10 @@
 import { Request, Response, NextFunction } from 'express';
 import { StatusCodes } from 'http-status-codes';
-import { uploadEvidence, getEvidenceForDispute } from '../services/evidenceService';
+import {
+  uploadEvidence,
+  getEvidenceForDispute,
+  verifyEvidenceForDispute,
+} from '../services/evidenceService';
 import type { IUser } from '../interfaces/IUser';
 import AppError from '../utils/AppError';
 import { sendSuccess } from '../utils/responseWrapper';
@@ -73,6 +77,36 @@ export const listEvidenceHandler = async (
       res,
       { evidence, count: evidence.length },
       'Evidence retrieved successfully',
+      StatusCodes.OK,
+    );
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * GET /api/v1/uploads/evidence/:disputeId/verify
+ *
+ * Recomputes the content hash of every stored evidence item for a dispute and
+ * reports whether each one still matches the hash persisted at upload time.
+ */
+export const verifyEvidenceHandler = async (
+  req: Request<{ disputeId: string }>,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  try {
+    const { disputeId } = req.params;
+    const results = await verifyEvidenceForDispute(disputeId);
+
+    sendSuccess(
+      res,
+      {
+        results,
+        count: results.length,
+        allVerified: results.every((result) => result.verified),
+      },
+      'Evidence hashes verified successfully',
       StatusCodes.OK,
     );
   } catch (error) {

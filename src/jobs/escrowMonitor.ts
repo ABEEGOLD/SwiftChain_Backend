@@ -2,6 +2,7 @@ import cron, { ScheduledTask } from 'node-cron';
 import env from '../config/env';
 import logger from '../config/logger';
 import { escrowService } from '../services/escrow.service';
+import prometheusMetricsService from '../services/prometheusMetricsService';
 
 /**
  * Cron expression the escrow monitor runs on. Defaults to every 5 minutes.
@@ -44,12 +45,15 @@ const runFundingWindowScanOnce = async (): Promise<void> => {
 const runGuarded = async (label: string, run: () => Promise<void>): Promise<void> => {
   if (isRunning) {
     logger.warn('[EscrowMonitor] Previous scan still in progress — skipping this tick.');
+    prometheusMetricsService.recordReconciliationSkipped();
     return;
   }
 
   isRunning = true;
+  const startedAt = Date.now();
   try {
     await run();
+    prometheusMetricsService.recordReconciliationRun(Date.now() - startedAt);
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Unknown error';
     logger.error(`[EscrowMonitor] ${label} failed: ${message}`);

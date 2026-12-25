@@ -6,6 +6,8 @@ import {
   createDeliverySchema,
   updateDeliverySchema,
   assignDriverSchema,
+  confirmReceiptSchema,
+  attestBundleSchema,
 } from '../validators/deliveryValidator';
 import authenticate from '../middleware/authenticate';
 import requireRole from '../middleware/requireRole';
@@ -13,7 +15,11 @@ import { UserRole } from '../interfaces/IUser';
 import { estimateFeeSchema } from '../validators/pricingValidator';
 import { pricingController } from '../controllers/pricingController';
 import { buildQueryOptions } from '../middlewares/queryMiddleware';
-import { verifyHandoffQr } from '../controllers/handoffController';
+import {
+  verifyHandoffQr,
+  getHandoffStatus,
+  revokeHandoffToken,
+} from '../controllers/handoffController';
 
 /** Shared query contract for the delivery list endpoints (docs/query-contract.md). */
 const deliveryListQuery = buildQueryOptions({
@@ -137,6 +143,89 @@ router.get(
   '/archived',
   deliveryListQuery,
   deliveryController.listArchived.bind(deliveryController),
+);
+
+/**
+ * Multi-package / pooled delivery evidence bundle attestation routes (#390).
+ * Registered before `/:id` so literal `/bundles` is never treated as a delivery id.
+ */
+/**
+ * @openapi
+ * /v1/deliveries/bundles/attest:
+ *   post:
+ *     tags: [Deliveries]
+ *     summary: Attest a bundle of proof items for pooled or batch deliveries
+ *     security:
+ *       - bearerAuth: []
+ *     responses:
+ *       201:
+ *         description: Evidence bundle attested successfully
+ *       400:
+ *         description: Invalid bundle payload
+ *       401:
+ *         $ref: '#/components/responses/Unauthorized'
+ */
+router.post(
+  '/bundles/attest',
+  authenticate,
+  validateRequest({ body: attestBundleSchema }),
+  deliveryController.attestBundle.bind(deliveryController),
+);
+
+/**
+ * @openapi
+ * /v1/deliveries/bundles/{bundleId}:
+ *   get:
+ *     tags: [Deliveries]
+ *     summary: Retrieve a persisted evidence bundle attestation
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: bundleId
+ *         required: true
+ *         schema:
+ *           type: string
+ *     responses:
+ *       200:
+ *         description: Evidence bundle retrieved successfully
+ *       401:
+ *         $ref: '#/components/responses/Unauthorized'
+ *       404:
+ *         $ref: '#/components/responses/NotFound'
+ */
+router.get(
+  '/bundles/:bundleId',
+  authenticate,
+  deliveryController.getBundle.bind(deliveryController),
+);
+
+/**
+ * @openapi
+ * /v1/deliveries/bundles/{bundleId}/verify:
+ *   get:
+ *     tags: [Deliveries]
+ *     summary: Verify an evidence bundle attestation and per-item integrity
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: bundleId
+ *         required: true
+ *         schema:
+ *           type: string
+ *     responses:
+ *       200:
+ *         description: Bundle verification result returned
+ *       401:
+ *         $ref: '#/components/responses/Unauthorized'
+ *       404:
+ *         $ref: '#/components/responses/NotFound'
+ */
+router.get(
+  '/bundles/:bundleId/verify',
+  authenticate,
+  deliveryController.verifyBundle.bind(deliveryController),
 );
 
 /**
@@ -356,6 +445,11 @@ router.patch('/:id/restore', deliveryController.restore.bind(deliveryController)
  *       QR encodes a delivery ID and a time-limited HMAC-signed token.
  *
  *       The QR code is only generated if the delivery is in the IN_PROGRESS status.
+ *       Token lifetime is QR_TOKEN_TTL_SECONDS. Regenerating before
+ *       verification atomically invalidates the prior token and is
+ *       audit-logged with its reason; after verification it returns 409.
+ *       Use POST /v1/deliveries/{id}/qrcode/regenerate with { reason } to
+ *       regenerate explicitly.
  *     security:
  *       - bearerAuth: []
  *     parameters:
@@ -398,6 +492,8 @@ router.patch('/:id/restore', deliveryController.restore.bind(deliveryController)
  *         $ref: '#/components/responses/Unauthorized'
  *       404:
  *         $ref: '#/components/responses/NotFound'
+ *       409:
+ *         description: Token already verified, or regenerated concurrently
  */
 router.get(
   '/:id/qrcode',
@@ -405,6 +501,95 @@ router.get(
   deliveryController.generateHandoffQrCode.bind(deliveryController),
 );
 
+/**
+ * @openapi
+ * /v1/deliveries/{id}/handoff/verify:
+ *   post:
+ *     tags: [Deliveries]
+ *     summary: Verify a QR handoff token for an in-progress delivery
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema:
+ *           type: string
+ *     responses:
+ *       200:
+ *         description: Handoff verified
+ *       400:
+ *         description: Invalid token or mismatched delivery
+ *       401:
+ *         $ref: '#/components/responses/Unauthorized'
+ *       409:
+ *         description: QR token is expired or already used
+ */
 router.post('/:id/handoff/verify', authenticate, verifyHandoffQr);
+
+/**
+ * @openapi
+ * /v1/deliveries/{id}/receipt/challenge:
+ *   get:
+ *     tags: [Deliveries]
+ *     summary: Create a canonical receipt-confirmation challenge to sign with a Stellar wallet
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema:
+ *           type: string
+ *     responses:
+ *       200:
+ *         description: Receipt confirmation challenge created
+ *       400:
+ *         description: Invalid delivery ID or delivery not eligible
+ *       401:
+ *         $ref: '#/components/responses/Unauthorized'
+ *       404:
+ *         $ref: '#/components/responses/NotFound'
+ */
+router.get(
+  '/:id/receipt/challenge',
+  authenticate,
+  deliveryController.getReceiptChallenge.bind(deliveryController),
+);
+
+/**
+ * @openapi
+ * /v1/deliveries/{id}/receipt/confirm:
+ *   post:
+ *     tags: [Deliveries]
+ *     summary: Confirm delivery receipt with a recipient Stellar wallet signature
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema:
+ *           type: string
+ *     responses:
+ *       200:
+ *         description: Receipt confirmed successfully
+ *       400:
+ *         description: Invalid payload, key, timestamp, or message mismatch
+ *       401:
+ *         description: Invalid or forged wallet signature
+ *       404:
+ *         $ref: '#/components/responses/NotFound'
+ *       409:
+ *         description: Delivery terminal or receipt already confirmed
+ *       410:
+ *         description: Receipt signature timestamp expired
+ */
+router.post(
+  '/:id/receipt/confirm',
+  authenticate,
+  validateRequest({ body: confirmReceiptSchema }),
+  deliveryController.confirmReceipt.bind(deliveryController),
+);
 
 export default router;
