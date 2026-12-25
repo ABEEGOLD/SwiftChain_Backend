@@ -6,7 +6,7 @@ import { getDashboardMetrics } from '../controllers/dashboardController';
 import { dlqController } from '../controllers/dlqController';
 import eventLogController from '../controllers/eventLogController';
 import { UserRole } from '../interfaces/IUser';
-import { listEscrowDriftAlerts } from '../controllers/escrowReconciliationController';
+import { rotateAttestationKey } from '../controllers/attestationKeyController';
 import { buildQueryOptions } from '../middlewares/queryMiddleware';
 import { QueryFeatureConfig } from '../types/query';
 import { searchAdminDrivers } from '../controllers/adminDriverSearchController';
@@ -46,7 +46,7 @@ const adminDriverQueryConfig: QueryFeatureConfig = {
 // All admin routes require a valid JWT AND the admin role
 router.use(authenticate);
 router.use(requireRole(UserRole.ADMIN));
-router.get('/escrow-drift-alerts', listEscrowDriftAlerts);
+router.post('/attestation-keys/rotate', rotateAttestationKey);
 
 /**
  * @openapi

@@ -211,6 +211,7 @@ export class EscrowVerificationService {
 
     const unsigned = {
       version: ESCROW_VERIFICATION_RESPONSE_VERSION,
+      network: env.STELLAR_NETWORK,
       status: escrow.status,
       stale,
       availability: archived ? ('escrow_archived' as const) : ('live' as const),

@@ -10,7 +10,7 @@ import {
   escrowTimelineQuerySchema,
 } from '../validators/escrowTimelineValidator';
 import authenticate from '../middleware/authenticate';
-import { verificationRateLimit } from '../middleware/verificationRateLimit';
+import { exportEscrowProof } from '../controllers/escrowProofExportController';
 
 /**
  * Escrow routes.
@@ -193,21 +193,10 @@ router.post(
 
 // Every escrow endpoint, including fund, requires a valid JWT.
 
-router.get(
-  '/delivery/:deliveryId',
-  verificationRateLimit,
-  escrowController.getByDelivery.bind(escrowController),
-);
-router.get(
-  '/contract/:contractId',
-  verificationRateLimit,
-  escrowController.getByContract.bind(escrowController),
-);
-router.get(
-  '/:escrowId/verification',
-  verificationRateLimit,
-  escrowController.getVerification.bind(escrowController),
-);
+router.get('/delivery/:deliveryId', escrowController.getByDelivery.bind(escrowController));
+router.get('/contract/:contractId', escrowController.getByContract.bind(escrowController));
+router.get('/:escrowId/verification', escrowController.getVerification.bind(escrowController));
+router.get('/:id/proof/export', exportEscrowProof);
 router.post('/sync', escrowController.sync.bind(escrowController));
 router.post('/release', escrowController.release.bind(escrowController));
 
