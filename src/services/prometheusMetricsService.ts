@@ -150,30 +150,22 @@ class PrometheusMetricsService {
     bucketCounts: TOKEN_LIFETIME_BUCKETS_SECONDS.map(() => 0),
   };
   private qrV1LegacyUsedTotal = 0;
-  private escrowProofStoredTotal = 0;
-  private escrowProofPurgedTotal = 0;
-  private escrowPublicProofViewsTotal = 0;
-  private escrowPublicProofThrottledTotal = 0;
-  private escrowArchivedStateHitsTotal = 0;
+  private rpcTimeoutTotal = 0;
+  private rpcCycleBudgetExhaustedTotal = 0;
+  private escrowDriftOpenTotal = 0;
+  private escrowDriftResolvedTotal = 0;
 
-  public recordEscrowProofStored(): void {
-    this.escrowProofStoredTotal += 1;
+  public recordRpcTimeout(cycleBudgetExhausted = false): void {
+    this.rpcTimeoutTotal += 1;
+    if (cycleBudgetExhausted) this.rpcCycleBudgetExhaustedTotal += 1;
   }
 
-  public recordEscrowProofPurged(count = 1): void {
-    this.escrowProofPurgedTotal += Math.max(0, count);
+  public recordEscrowDriftOpened(): void {
+    this.escrowDriftOpenTotal += 1;
   }
 
-  public recordEscrowPublicProofView(): void {
-    this.escrowPublicProofViewsTotal += 1;
-  }
-
-  public recordEscrowPublicProofThrottled(): void {
-    this.escrowPublicProofThrottledTotal += 1;
-  }
-
-  public recordEscrowArchivedStateHit(): void {
-    this.escrowArchivedStateHitsTotal += 1;
+  public recordEscrowDriftResolved(): void {
+    this.escrowDriftResolvedTotal += 1;
   }
 
   public recordHandoffVerification(
@@ -669,30 +661,21 @@ class PrometheusMetricsService {
       'Total legacy v1 QR tokens accepted during v2 migration.',
       this.qrV1LegacyUsedTotal,
     );
+    counter('rpc_timeout_total', 'Total Soroban RPC calls aborted by a deadline.', this.rpcTimeoutTotal);
     counter(
-      'escrow_proof_stored_total',
-      'Total escrow verification proofs persisted since process start.',
-      this.escrowProofStoredTotal,
+      'rpc_cycle_budget_exhausted_total',
+      'Total indexer cycles aborted after exhausting the overall RPC budget.',
+      this.rpcCycleBudgetExhaustedTotal,
     );
     counter(
-      'escrow_proof_purged_total',
-      'Total escrow verification proofs purged by the retention policy.',
-      this.escrowProofPurgedTotal,
+      'escrow_drift_open_total',
+      'Total escrow drift alerts opened since process start.',
+      this.escrowDriftOpenTotal,
     );
     counter(
-      'escrow_public_proof_views_total',
-      'Total successful public escrow proof views.',
-      this.escrowPublicProofViewsTotal,
-    );
-    counter(
-      'escrow_public_proof_throttled_total',
-      'Total public escrow proof requests rejected by rate limiting.',
-      this.escrowPublicProofThrottledTotal,
-    );
-    counter(
-      'escrow_archived_state_hits_total',
-      'Total verification requests served from archived escrow snapshots.',
-      this.escrowArchivedStateHitsTotal,
+      'escrow_drift_resolved_total',
+      'Total escrow drift alerts resolved since process start.',
+      this.escrowDriftResolvedTotal,
     );
 
     return lines.join('\n') + '\n';
