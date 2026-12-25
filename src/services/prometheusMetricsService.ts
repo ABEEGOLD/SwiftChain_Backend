@@ -3,8 +3,60 @@ import { redisClient } from '../config/redis';
 import { getAllCircuitBreakerStatuses } from '../utils/circuitBreaker';
 import socketMetricsService from './socketMetricsService';
 import { getIndexerLagSnapshot } from './monitorService';
+import AuditLog from '../models/AuditLog';
 
 const LATENCY_BUCKETS_SECONDS = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10];
+const TOKEN_LIFETIME_BUCKETS_SECONDS = [1, 5, 15, 30, 60, 120, 300, 600, 1800, 3600, 86400];
+
+export const PROOF_VERIFICATION_OUTCOMES = [
+  'success',
+  'forged',
+  'expired',
+  'reused',
+  'malformed',
+  'network-failure',
+] as const;
+
+export type ProofVerificationOutcome = (typeof PROOF_VERIFICATION_OUTCOMES)[number];
+
+export interface ProofVerificationSummary {
+  interval: string;
+  windowStart: string;
+  windowEnd: string;
+  total: number;
+  outcomes: Record<ProofVerificationOutcome, number>;
+  successRate: number;
+  failureRate: number;
+  topFailureReasons: Array<{ reason: ProofVerificationOutcome; count: number; percentage: number }>;
+  expiryPatterns: Array<{ hour: string; total: number; expired: number }>;
+}
+
+const INTERVAL_MS_MAP: Record<string, number> = {
+  '1h': 60 * 60 * 1000,
+  '24h': 24 * 60 * 60 * 1000,
+  '7d': 7 * 24 * 60 * 60 * 1000,
+  '30d': 30 * 24 * 60 * 60 * 1000,
+};
+
+const normalizeAuditOutcome = (rawOutcome: unknown): ProofVerificationOutcome => {
+  switch (rawOutcome) {
+    case 'verified':
+    case 'success':
+      return 'success';
+    case 'expired':
+      return 'expired';
+    case 'reused':
+      return 'reused';
+    case 'malformed':
+      return 'malformed';
+    case 'network-failure':
+      return 'network-failure';
+    case 'forged':
+    case 'invalid':
+    default:
+      return 'forged';
+  }
+};
 
 interface HistogramSnapshot {
   count: number;
@@ -83,6 +135,9 @@ const readMongoPoolSnapshot = (): MongoPoolSnapshot => {
  */
 class PrometheusMetricsService {
   private readonly requestCounters = new Map<string, number>();
+
+  /** Escrow balance mismatches detected against the contract, by asset (#349). */
+  private readonly escrowBalanceMismatches = new Map<string, number>();
   private readonly requestHistograms = new Map<string, HistogramSnapshot>();
   private readonly indexerEventsProcessed = new Map<string, number>();
   private readonly indexerEventsFailed = new Map<string, number>();
@@ -91,6 +146,158 @@ class PrometheusMetricsService {
   private indexerCurrentLagLedgers = 0;
   private indexerLagHighWaterMark = 0;
   private hasObservedIndexerLag = false;
+  private readonly handoffVerificationsTotal = new Map<ProofVerificationOutcome, number>();
+  private handoffTokenLifetimeHistogram: HistogramSnapshot = {
+    count: 0,
+    sumSeconds: 0,
+    bucketCounts: TOKEN_LIFETIME_BUCKETS_SECONDS.map(() => 0),
+  };
+  private qrV1LegacyUsedTotal = 0;
+  private indexerLagAlertLevel = 0;
+  private indexerEffectiveIntervalMs = 0;
+  private indexerEmptyRuns = 0;
+  private dedupPrunedTotal = 0;
+
+  public recordIndexerLagAlertLevel(level: 'normal' | 'warning' | 'critical' | 'pager'): void {
+    this.indexerLagAlertLevel = ({ normal: 0, warning: 1, critical: 2, pager: 3 })[level];
+  }
+
+  public recordIndexerPollState(intervalMs: number, emptyRuns: number): void {
+    this.indexerEffectiveIntervalMs = intervalMs;
+    this.indexerEmptyRuns = emptyRuns;
+  }
+
+  public recordDedupPruned(count: number): void {
+    this.dedupPrunedTotal += Math.max(0, count);
+  }
+
+  public recordHandoffVerification(
+    outcome: ProofVerificationOutcome,
+    tokenLifetimeSeconds?: number,
+  ): void {
+    this.handoffVerificationsTotal.set(
+      outcome,
+      (this.handoffVerificationsTotal.get(outcome) ?? 0) + 1,
+    );
+
+    if (
+      typeof tokenLifetimeSeconds === 'number' &&
+      Number.isFinite(tokenLifetimeSeconds) &&
+      tokenLifetimeSeconds >= 0
+    ) {
+      this.handoffTokenLifetimeHistogram.count += 1;
+      this.handoffTokenLifetimeHistogram.sumSeconds += tokenLifetimeSeconds;
+      TOKEN_LIFETIME_BUCKETS_SECONDS.forEach((boundary, index) => {
+        if (tokenLifetimeSeconds <= boundary) {
+          this.handoffTokenLifetimeHistogram.bucketCounts[index] += 1;
+        }
+      });
+    }
+  }
+
+  public recordQrV1LegacyUsed(): void {
+    this.qrV1LegacyUsedTotal += 1;
+  }
+
+  public getHandoffMetricsSnapshot(): {
+    verificationsTotal: Record<ProofVerificationOutcome, number>;
+    tokenLifetimeCount: number;
+    tokenLifetimeSumSeconds: number;
+    qrV1LegacyUsedTotal: number;
+  } {
+    const verificationsTotal = {} as Record<ProofVerificationOutcome, number>;
+    for (const outcome of PROOF_VERIFICATION_OUTCOMES) {
+      verificationsTotal[outcome] = this.handoffVerificationsTotal.get(outcome) ?? 0;
+    }
+    return {
+      verificationsTotal,
+      tokenLifetimeCount: this.handoffTokenLifetimeHistogram.count,
+      tokenLifetimeSumSeconds: this.handoffTokenLifetimeHistogram.sumSeconds,
+      qrV1LegacyUsedTotal: this.qrV1LegacyUsedTotal,
+    };
+  }
+
+  public resetHandoffMetrics(): void {
+    this.handoffVerificationsTotal.clear();
+    this.handoffTokenLifetimeHistogram = {
+      count: 0,
+      sumSeconds: 0,
+      bucketCounts: TOKEN_LIFETIME_BUCKETS_SECONDS.map(() => 0),
+    };
+    this.qrV1LegacyUsedTotal = 0;
+  }
+
+  public async getProofVerificationSummary(interval = '24h'): Promise<ProofVerificationSummary> {
+    const normalizedInterval = Object.prototype.hasOwnProperty.call(INTERVAL_MS_MAP, interval)
+      ? interval
+      : '24h';
+    const windowMs = INTERVAL_MS_MAP[normalizedInterval];
+    const windowEnd = new Date();
+    const windowStart = new Date(windowEnd.getTime() - windowMs);
+
+    const records = await AuditLog.find({
+      action: 'handoff.scan',
+      createdAt: { $gte: windowStart, $lte: windowEnd },
+    })
+      .select('meta.tokenOutcome meta.failureReason createdAt')
+      .lean();
+
+    const outcomes: Record<ProofVerificationOutcome, number> = {
+      success: 0,
+      forged: 0,
+      expired: 0,
+      reused: 0,
+      malformed: 0,
+      'network-failure': 0,
+    };
+
+    const hourlyMap = new Map<string, { total: number; expired: number }>();
+
+    for (const record of records) {
+      const meta = (record as { meta?: { tokenOutcome?: unknown; failureReason?: unknown } }).meta;
+      const outcome = normalizeAuditOutcome(meta?.failureReason ?? meta?.tokenOutcome);
+      outcomes[outcome] += 1;
+
+      const createdAt = (record as { createdAt?: Date }).createdAt ?? windowEnd;
+      const hourKey = new Date(createdAt).toISOString().slice(0, 13) + ':00:00.000Z';
+      const bucket = hourlyMap.get(hourKey) ?? { total: 0, expired: 0 };
+      bucket.total += 1;
+      if (outcome === 'expired') bucket.expired += 1;
+      hourlyMap.set(hourKey, bucket);
+    }
+
+    const total = records.length;
+    const failureTotal = total - outcomes.success;
+    const successRate = total > 0 ? Number(((outcomes.success / total) * 100).toFixed(2)) : 0;
+    const failureRate = total > 0 ? Number(((failureTotal / total) * 100).toFixed(2)) : 0;
+
+    const topFailureReasons = PROOF_VERIFICATION_OUTCOMES.filter(
+      (outcome) => outcome !== 'success' && outcomes[outcome] > 0,
+    )
+      .map((reason) => ({
+        reason,
+        count: outcomes[reason],
+        percentage:
+          failureTotal > 0 ? Number(((outcomes[reason] / failureTotal) * 100).toFixed(2)) : 0,
+      }))
+      .sort((a, b) => b.count - a.count);
+
+    const expiryPatterns = Array.from(hourlyMap.entries())
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([hour, counts]) => ({ hour, ...counts }));
+
+    return {
+      interval: normalizedInterval,
+      windowStart: windowStart.toISOString(),
+      windowEnd: windowEnd.toISOString(),
+      total,
+      outcomes,
+      successRate,
+      failureRate,
+      topFailureReasons,
+      expiryPatterns,
+    };
+  }
 
   public recordIndexerEventProcessed(eventType: string): void {
     const label = safeMetricLabel(eventType);
@@ -104,6 +311,22 @@ class PrometheusMetricsService {
 
   public recordIndexerIngestionError(): void {
     this.indexerIngestionErrorsTotal += 1;
+  }
+
+  /**
+   * Count an escrow whose locked amount disagreed with the contract balance.
+   *
+   * Only genuine mismatches are counted — an unreadable contract is an
+   * operational failure, not a discrepancy, and must not inflate this series.
+   */
+  public recordEscrowBalanceMismatch(assetCode: string): void {
+    const label = safeMetricLabel(assetCode);
+    this.escrowBalanceMismatches.set(label, (this.escrowBalanceMismatches.get(label) ?? 0) + 1);
+  }
+
+  /** Current mismatch counts by asset. Intended for tests and diagnostics. */
+  public getEscrowBalanceMismatches(): Record<string, number> {
+    return Object.fromEntries(this.escrowBalanceMismatches);
   }
 
   public recordIndexerLedgerProgress(lastProcessedLedger: number, networkLedger?: number): void {
@@ -196,6 +419,16 @@ class PrometheusMetricsService {
         name + ' ' + (Number.isFinite(value) ? value : 0),
       );
     };
+
+    lines.push(
+      '# HELP swiftchain_escrow_balance_mismatch_total Escrow locked amounts disagreeing with the contract balance.',
+      '# TYPE swiftchain_escrow_balance_mismatch_total counter',
+    );
+    for (const [asset, value] of this.escrowBalanceMismatches) {
+      lines.push(
+        'swiftchain_escrow_balance_mismatch_total' + labelsToString({ asset }) + ' ' + value,
+      );
+    }
 
     lines.push(
       '# HELP swiftchain_http_requests_total Total HTTP requests served by route.',
@@ -417,6 +650,50 @@ class PrometheusMetricsService {
       'Socket.IO message latency p99 in milliseconds.',
       socketMetrics.messageLatencyMs.p99,
     );
+
+    lines.push(
+      '# HELP handoff_verifications_total Total handoff proof verification attempts by outcome.',
+      '# TYPE handoff_verifications_total counter',
+    );
+    for (const outcome of PROOF_VERIFICATION_OUTCOMES) {
+      lines.push(
+        'handoff_verifications_total' +
+          labelsToString({ outcome }) +
+          ' ' +
+          (this.handoffVerificationsTotal.get(outcome) ?? 0),
+      );
+    }
+
+    lines.push(
+      '# HELP handoff_token_lifetime_seconds Lifetime of handoff QR tokens at verification time in seconds.',
+      '# TYPE handoff_token_lifetime_seconds histogram',
+    );
+    TOKEN_LIFETIME_BUCKETS_SECONDS.forEach((boundary, index) => {
+      lines.push(
+        'handoff_token_lifetime_seconds_bucket' +
+          labelsToString({ le: boundary }) +
+          ' ' +
+          this.handoffTokenLifetimeHistogram.bucketCounts[index],
+      );
+    });
+    lines.push(
+      'handoff_token_lifetime_seconds_bucket' +
+        labelsToString({ le: '+Inf' }) +
+        ' ' +
+        this.handoffTokenLifetimeHistogram.count,
+      'handoff_token_lifetime_seconds_sum ' + this.handoffTokenLifetimeHistogram.sumSeconds,
+      'handoff_token_lifetime_seconds_count ' + this.handoffTokenLifetimeHistogram.count,
+    );
+
+    counter(
+      'qr_v1_legacy_used_total',
+      'Total legacy v1 QR tokens accepted during v2 migration.',
+      this.qrV1LegacyUsedTotal,
+    );
+    gauge('indexer_lag_alert_level', 'Current indexer lag alert level: normal=0 warning=1 critical=2 pager=3.', this.indexerLagAlertLevel);
+    gauge('indexer_effective_interval_ms', 'Current effective poll interval.', this.indexerEffectiveIntervalMs);
+    gauge('indexer_empty_run_count', 'Consecutive empty poll runs.', this.indexerEmptyRuns);
+    counter('event_dedup_pruned_total', 'Dedup index entries pruned by retention.', this.dedupPrunedTotal);
 
     return lines.join('\n') + '\n';
   }

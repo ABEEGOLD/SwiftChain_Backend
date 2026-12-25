@@ -40,6 +40,7 @@ import ChatMessage from '../models/ChatMessage';
 import { IndexerAlert } from '../models/IndexerAlert';
 import { IndexerStatus } from '../models/IndexerStatus';
 import IdempotencyRecord from '../models/IdempotencyRecord';
+import ReconciliationRecord from '../models/ReconciliationRecord';
 
 // ─── Services ──────────────────────────────────────────────────────────────────
 import authService from '../services/authService';
@@ -48,6 +49,10 @@ import { driverService } from '../services/driverService';
 import { driverRatingService } from '../services/driverRatingService';
 import * as fleetService from '../services/fleetService';
 import { escrowService } from '../services/escrow.service';
+import { escrowTimelineService } from '../services/escrowTimelineService';
+import { escrowVerificationService } from '../services/escrowVerificationService';
+import { escrowLifecycleService } from '../services/escrowLifecycleService';
+import { escrowTimelineService } from '../services/escrowTimelineService';
 import * as disputeService from '../services/disputeService';
 import * as adminService from '../services/adminService';
 import dashboardService from '../services/dashboardService';
@@ -64,6 +69,7 @@ import * as evidenceService from '../services/evidenceService';
 import { indexerService } from '../services/indexerService';
 import * as monitorService from '../services/monitorService';
 import { idempotencyService } from '../services/idempotency.service';
+import { reconciliationService } from '../services/reconciliationService';
 import { defaultSorobanRpcClient } from '../services/providers/adapters';
 import { getStorageDriver } from '../services/storage.service';
 
@@ -76,6 +82,7 @@ import { driverController } from '../controllers/driverController';
 import { driverRatingController } from '../controllers/driverRatingController';
 import * as fleetController from '../controllers/fleetController';
 import { escrowController } from '../controllers/escrow.controller';
+import { escrowTimelineController } from '../controllers/escrowTimeline.controller';
 import * as disputeController from '../controllers/disputeController';
 import * as adminController from '../controllers/adminController';
 import dashboardController from '../controllers/dashboardController';
@@ -88,6 +95,7 @@ import { circuitBreakerController } from '../controllers/circuitBreakerControlle
 import { indexerController } from '../controllers/indexerController';
 import * as monitorController from '../controllers/monitorController';
 import { stellarController } from '../controllers/stellar.controller';
+import { reconciliationController } from '../controllers/reconciliationController';
 
 import { TOKENS } from './tokens';
 
@@ -123,6 +131,7 @@ export function createDIContainer(): AwilixContainer {
     [TOKENS.indexerAlertModel]: asValue(IndexerAlert),
     [TOKENS.indexerStatusModel]: asValue(IndexerStatus),
     [TOKENS.idempotencyRecordModel]: asValue(IdempotencyRecord),
+    [TOKENS.reconciliationRecordModel]: asValue(ReconciliationRecord),
   });
 
   // ─── Register Services (Singleton) ─────────────────────────────────────
@@ -135,6 +144,10 @@ export function createDIContainer(): AwilixContainer {
     [TOKENS.driverRatingService]: asValue(driverRatingService),
     [TOKENS.fleetService]: asValue(fleetService),
     [TOKENS.escrowService]: asValue(escrowService),
+    [TOKENS.escrowTimelineService]: asValue(escrowTimelineService),
+    [TOKENS.escrowVerificationService]: asValue(escrowVerificationService),
+    [TOKENS.escrowLifecycleService]: asValue(escrowLifecycleService),
+    [TOKENS.escrowTimelineService]: asValue(escrowTimelineService),
     [TOKENS.disputeService]: asValue(disputeService),
     [TOKENS.adminService]: asValue(adminService),
     [TOKENS.dashboardService]: asValue(dashboardService),
@@ -151,6 +164,7 @@ export function createDIContainer(): AwilixContainer {
     [TOKENS.indexerService]: asValue(indexerService),
     [TOKENS.monitorService]: asValue(monitorService),
     [TOKENS.idempotencyService]: asValue(idempotencyService),
+    [TOKENS.reconciliationService]: asValue(reconciliationService),
 
     // ─── External SDK clients behind provider interfaces (issue #222) ─────
     [TOKENS.routingProvider]: asValue(routingService),
@@ -172,6 +186,7 @@ export function createDIContainer(): AwilixContainer {
     [TOKENS.driverRatingController]: asValue(driverRatingController),
     [TOKENS.fleetController]: asValue(fleetController),
     [TOKENS.escrowController]: asValue(escrowController),
+    [TOKENS.escrowTimelineController]: asValue(escrowTimelineController),
     [TOKENS.disputeController]: asValue(disputeController),
     [TOKENS.adminController]: asValue(adminController),
     [TOKENS.dashboardController]: asValue(dashboardController),
@@ -184,6 +199,7 @@ export function createDIContainer(): AwilixContainer {
     [TOKENS.indexerController]: asValue(indexerController),
     [TOKENS.monitorController]: asValue(monitorController),
     [TOKENS.stellarController]: asValue(stellarController),
+    [TOKENS.reconciliationController]: asValue(reconciliationController),
   });
 
   return container;

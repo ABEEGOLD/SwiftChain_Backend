@@ -21,6 +21,7 @@ import {
 import { Page } from '../repositories/types';
 import { IPushProvider, PushResult } from './push/pushProvider';
 import { fcmProvider } from './push/fcmProvider';
+import type { EscrowVerificationProof } from '../interfaces/escrowVerification';
 import Fleet from '../models/Fleet';
 
 /**
@@ -72,6 +73,14 @@ const EVENT_COPY: Record<NotificationEvent, { title: string; body: (ref: string)
     title: 'Welcome to SwiftChain',
     body: (ref) =>
       `Onboarding for ${ref} is complete. You can now create escrow-funded deliveries.`,
+  },
+  [NotificationEvent.ESCROW_LOCKED]: {
+    title: 'Escrow locked',
+    body: (ref) => `Escrow for delivery ${ref} has been confirmed on-chain.`,
+  },
+  [NotificationEvent.ESCROW_RELEASED]: {
+    title: 'Escrow released',
+    body: (ref) => `Escrow for delivery ${ref} has been released on-chain.`,
   },
 };
 
@@ -162,6 +171,45 @@ export class NotificationService {
             status,
             event,
             ...(delivery.trackingNumber ? { trackingNumber: delivery.trackingNumber } : {}),
+          },
+          deliveryId: delivery._id as Types.ObjectId,
+        }),
+      ),
+    );
+
+    return results.filter((record): record is INotification => record !== null);
+  }
+
+  /** Notify the delivery parties after an escrow lifecycle event is indexed. */
+  async notifyEscrowLifecycle(
+    delivery: IDelivery,
+    escrowId: string,
+    status: 'locked' | 'released',
+    proof: EscrowVerificationProof,
+    stale: boolean,
+  ): Promise<INotification[]> {
+    const event =
+      status === 'locked' ? NotificationEvent.ESCROW_LOCKED : NotificationEvent.ESCROW_RELEASED;
+    const recipients = await this.resolveRecipients(delivery);
+    const reference = delivery.trackingNumber ?? String(delivery._id);
+    const copy = EVENT_COPY[event];
+
+    const results = await Promise.all(
+      recipients.map((userId) =>
+        this.dispatch({
+          userId,
+          event,
+          title: copy.title,
+          body: copy.body(reference),
+          data: {
+            deliveryId: String(delivery._id),
+            escrowId,
+            status,
+            event,
+            ledger: proof.ledger === null ? '' : String(proof.ledger),
+            transactionHash: proof.transactionHash ?? '',
+            confirmationCount: String(proof.confirmationCount),
+            stale: String(stale),
           },
           deliveryId: delivery._id as Types.ObjectId,
         }),

@@ -7,11 +7,25 @@
 
 import { Request, Response, NextFunction } from 'express';
 import httpStatus from 'http-status-codes';
-import { escrowIndexerService } from '../services/escrowIndexerService';
 import { syncEscrowReleasedEvents, syncEscrowRefundedEvents } from '../indexer/escrowHandlers';
 import { AppError } from '../utils/AppError';
 import { sendSuccess } from '../utils/responseWrapper';
 import logger from '../config/logger';
+import {
+  escrowVerificationService,
+  type EscrowVerificationRequester,
+} from '../services/escrowStatusVerificationService';
+
+type RequestWithUser = Request & {
+  user?: { _id?: unknown; id?: unknown; role?: unknown };
+};
+
+function getRequester(req: Request): EscrowVerificationRequester {
+  const user = (req as RequestWithUser).user;
+  const id = user?._id ?? user?.id;
+  if (!id) throw new AppError('Authentication required.', httpStatus.UNAUTHORIZED);
+  return { id: String(id), role: String(user?.role ?? '') };
+}
 
 /**
  * Controller for escrow indexer operations.
@@ -21,8 +35,7 @@ export class EscrowIndexerController {
   /**
    * GET /api/v1/indexer/escrows/:escrowId
    *
-   * Retrieve current escrow status from database.
-   * Useful for debugging and monitoring indexer state.
+   * Retrieve the canonical verification DTO for an escrow.
    *
    * @param req - Express request
    * @param res - Express response
@@ -36,15 +49,14 @@ export class EscrowIndexerController {
         throw new AppError('escrowId is required', httpStatus.BAD_REQUEST);
       }
 
-      const escrow = await escrowIndexerService.getEscrowByEscrowId(escrowId.trim());
-
-      if (!escrow) {
-        throw new AppError(`Escrow ${escrowId} not found`, httpStatus.NOT_FOUND);
-      }
+      const verification = await escrowVerificationService.getByEscrowId(
+        escrowId.trim(),
+        getRequester(req),
+      );
 
       logger.debug(`[EscrowIndexerController] Retrieved escrow status: escrowId=${escrowId}`);
 
-      sendSuccess(res, escrow, 'Escrow status retrieved successfully', httpStatus.OK);
+      sendSuccess(res, verification, 'Escrow verification retrieved successfully', httpStatus.OK);
     } catch (error) {
       next(error);
     }

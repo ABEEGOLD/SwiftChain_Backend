@@ -15,6 +15,7 @@ export type { DeliveryQueryFilter } from './DeliveryRepository';
 
 export { UserRepository, userRepository } from './UserRepository';
 export { EscrowRepository, escrowRepository } from './EscrowRepository';
+export { EscrowTimelineRepository, escrowTimelineRepository } from './EscrowTimelineRepository';
 
 export {
   NotificationPreferenceRepository,
@@ -25,3 +26,8 @@ export { ChatMessageRepository, chatMessageRepository } from './ChatMessageRepos
 
 export { DeliveryEventRepository, deliveryEventRepository } from './DeliveryEventRepository';
 export type { AppendDeliveryEventInput } from './DeliveryEventRepository';
+export { ReconciliationRepository, reconciliationRepository } from './ReconciliationRepository';
+export type {
+  ReconciliationRecordFilter,
+  ReconciliationAuditInput,
+} from './ReconciliationRepository';
