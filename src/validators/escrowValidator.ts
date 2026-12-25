@@ -1,6 +1,7 @@
 import { StrKey } from '@stellar/stellar-sdk';
 import { z } from 'zod';
 import { validateAsset } from '../services/currencyService';
+import { contractIdFormatError } from '../services/contractIdValidationService';
 
 /**
  * Path params for `GET /api/v1/escrow/delivery/:id`.
@@ -56,7 +57,12 @@ export const fundEscrowBodySchema = z
       .string()
       .trim()
       .min(1, 'contractId is required')
-      .max(128, 'contractId cannot exceed 128 characters'),
+      .max(128, 'contractId cannot exceed 128 characters')
+      .superRefine((value, ctx) => {
+        // Soroban contract id format: 56-character StrKey address starting with "C".
+        const reason = contractIdFormatError(value);
+        if (reason) ctx.addIssue({ code: z.ZodIssueCode.custom, message: reason });
+      }),
 
     transactionHash: z
       .string()

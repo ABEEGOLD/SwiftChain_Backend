@@ -6,7 +6,8 @@
  * separate from the generic Stellar/Soroban RPC config since it identifies
  * a specific contract instance rather than network connection details.
  */
-import env, { StellarNetwork } from './env';
+import { StrKey } from '@stellar/stellar-sdk';
+import env from './env';
 
 export interface EscrowIndexerConfig {
   /** Deployed escrow contract id (Soroban "C..." address). */
@@ -15,16 +16,18 @@ export interface EscrowIndexerConfig {
   fundedEventTopic: string;
 }
 
-// The legacy unqualified address belongs only to the startup network.
-const addresses: Partial<Record<StellarNetwork, string>> = Object.keys(
-  env.ESCROW_CONTRACT_IDS ?? {},
-).length
-  ? env.ESCROW_CONTRACT_IDS
-  : { [env.STELLAR_NETWORK]: env.ESCROW_CONTRACT_ID };
-
-export function resolveEscrowIndexerConfig(network = env.STELLAR_NETWORK): EscrowIndexerConfig {
+function resolveEscrowIndexerConfig(): EscrowIndexerConfig {
+  const contractId = env.ESCROW_CONTRACT_ID?.trim() ?? '';
+  // Same rule as SOROBAN_ESCROW_CONTRACT_ID in config/stellar.ts: empty disables the indexer,
+  // anything else must be a Soroban contract id.
+  if (contractId && !StrKey.isValidContract(contractId)) {
+    throw new Error(
+      `Invalid ESCROW_CONTRACT_ID="${contractId}". ` +
+        'Must be a valid Soroban contract id (56 characters, starts with "C").',
+    );
+  }
   return {
-    contractId: addresses[network] ?? '',
+    contractId,
     fundedEventTopic: env.ESCROW_FUNDED_EVENT_TOPIC,
   };
 }
