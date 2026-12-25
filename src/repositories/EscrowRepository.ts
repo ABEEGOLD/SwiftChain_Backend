@@ -43,10 +43,84 @@ export class EscrowRepository extends BaseRepository<IEscrow> {
     return this.findByContractId(identifier, options);
   }
 
+  async findByTransactionHash(
+    identifier: string,
+    transactionHash: string,
+  ): Promise<IEscrow | null> {
+    return this.findOne({
+      ...this.identifierFilter(identifier),
+      'transactions.hash': transactionHash,
+    });
+  }
+
+  /** Atomically apply a confirmed release or refund event. */
+  async recordIndexedResolution(
+    identifier: string,
+    status: EscrowStatus.RELEASED | EscrowStatus.REFUNDED,
+    transaction: IEscrowTransaction,
+    occurredAt: Date,
+    terminalStatuses: EscrowStatus[],
+  ): Promise<IEscrow | null> {
+    const set: Record<string, unknown> = {
+      status,
+      lastSyncedLedger: transaction.ledger,
+    };
+
+    if (transaction.type === 'release') {
+      set.releaseTransactionHash = transaction.hash;
+      set.releasedAt = occurredAt;
+    } else {
+      set.refundTransactionHash = transaction.hash;
+      set.refundedAt = occurredAt;
+    }
+
+    return this.updateOne(
+      {
+        ...this.identifierFilter(identifier),
+        status: { $nin: terminalStatuses },
+      },
+      { $set: set, $push: { transactions: transaction } },
+    );
+  }
 
   /** All escrows currently in a given lifecycle state. */
   async findByStatus(status: EscrowStatus, options?: ReadOptions<IEscrow>): Promise<IEscrow[]> {
     return this.find({ status }, options);
+  }
+
+  async findBySchemaVersion(
+    schemaVersion: string,
+    options?: ReadOptions<IEscrow>,
+  ): Promise<IEscrow[]> {
+    return this.find({ schemaVersion }, options);
+  }
+
+  async findNeedingReverification(options?: ReadOptions<IEscrow>): Promise<IEscrow[]> {
+    return this.find({ needsReverify: true }, options);
+  }
+
+  async stampVerificationVersion(
+    id: string,
+    schemaVersion: string,
+    abiVersion: string,
+    verifiedAt: Date,
+  ): Promise<IEscrow | null> {
+    return this.updateById(id, {
+      $set: {
+        schemaVersion,
+        abiVersion,
+        lastVerifiedAt: verifiedAt,
+        needsReverify: false,
+      },
+    });
+  }
+
+  async flagAbiVersionMismatch(activeAbiVersion: string): Promise<number> {
+    const result = await this.model.updateMany(
+      { abiVersion: { $exists: true, $ne: activeAbiVersion } },
+      { $set: { needsReverify: true } },
+    );
+    return result.modifiedCount;
   }
 
   /**
@@ -96,6 +170,9 @@ export class EscrowRepository extends BaseRepository<IEscrow> {
     return this.updateOne({ _id: id, status: { $in: expectedFrom } }, { $set: set }, options);
   }
 
+  private identifierFilter(identifier: string): { _id?: string; contractId?: string } {
+    return this.isValidId(identifier) ? { _id: identifier } : { contractId: identifier };
+  }
 }
 
 export const escrowRepository = new EscrowRepository();

@@ -5,6 +5,8 @@ import { MongoMemoryServer } from 'mongodb-memory-server';
 import type { Express } from 'express';
 
 import Delivery, { DeliveryStatus } from '../../src/models/Delivery';
+import EventLog from '../../src/models/EventLog';
+import EventCorrelation from '../../src/models/EventCorrelation';
 import User from '../../src/models/User';
 
 /**
@@ -120,9 +122,11 @@ describe('Delivery CRUD flow: create -> read -> update -> archive -> restore', (
 
     const updateRes = await request(app)
       .patch(`/api/v1/deliveries/${id}`)
-      .send({ status: 'assigned', notes: 'Driver en route' });
+      .send({ notes: 'Driver en route' });
     expect(updateRes.status).toBe(200);
-    expect(updateRes.body.data.status).toBe('assigned');
+    // #381: generic update cannot change status; that goes through the
+    // status-transition endpoint with its completion-proof gate.
+    expect(updateRes.body.data.status).toBe('pending');
     expect(updateRes.body.data.notes).toBe('Driver en route');
 
     const archiveRes = await request(app).patch(`/api/v1/deliveries/${id}/archive`);
@@ -150,7 +154,7 @@ describe('Delivery CRUD flow: create -> read -> update -> archive -> restore', (
 
     const finalGet = await request(app).get(`/api/v1/deliveries/${id}`);
     expect(finalGet.status).toBe(200);
-    expect(finalGet.body.data.status).toBe('assigned');
+    expect(finalGet.body.data.status).toBe('pending');
   });
 
   it('rejects creating a delivery with a tracking number already in the database', async () => {
@@ -217,6 +221,28 @@ describe('Delivery status-transition flow: authenticated driver walks a delivery
             },
           },
         );
+        // Completion also requires a verified on-chain handoff proof
+        // (issue #381): seed a processed indexer event for the delivery.
+        const transactionHash = `tx-${new mongoose.Types.ObjectId().toHexString()}`;
+        const log = await EventLog.create({
+          eventType: 'delivery',
+          transactionHash,
+          ledgerSequence: 100,
+          contractId: 'CCONTRACT381',
+          eventData: {},
+          status: 'processed',
+          processedAt: new Date(),
+        });
+        await EventCorrelation.create({
+          contractId: 'CCONTRACT381',
+          transactionHash,
+          ledgerSequence: 100,
+          eventType: 'delivery',
+          eventLogId: log._id,
+          topic: 'handoff_verified',
+          entityType: 'delivery',
+          entityId: currentId,
+        });
       }
       const res = await request(app)
         .put(`/api/v1/deliveries/${currentId}/status`)

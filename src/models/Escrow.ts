@@ -85,6 +85,15 @@ export interface IEscrow extends Document {
   refundedAt?: Date;
   /** Ledger sequence of the last on‑chain event applied to this record. */
   lastSyncedLedger?: number;
+  /** Contract schema and ABI versions used for the latest successful verification. */
+  schemaVersion?: string;
+  abiVersion?: string;
+  lastVerifiedAt?: Date;
+  /** Set when the active ABI no longer matches the version stamped on this record. */
+  needsReverify: boolean;
+  /** Soroban archival fallback metadata retained with the off-chain snapshot. */
+  archivedAt?: Date;
+  archivalRestoreRequired: boolean;
   /** Reason recorded when the escrow moved to `disputed`. */
   disputeReason?: string;
   /** Expiry, flagging and resolution audit fields for the escrow lifecycle. */
@@ -167,6 +176,12 @@ const EscrowSchema = new Schema<IEscrow>(
     releasedAt: { type: Date },
     refundedAt: { type: Date },
     lastSyncedLedger: { type: Number, min: 0 },
+    schemaVersion: { type: String, trim: true, index: true },
+    abiVersion: { type: String, trim: true, index: true },
+    lastVerifiedAt: { type: Date },
+    needsReverify: { type: Boolean, default: false, index: true },
+    archivedAt: { type: Date, index: true },
+    archivalRestoreRequired: { type: Boolean, default: false, index: true },
     disputeReason: { type: String, trim: true },
     expiresAt: { type: Date, index: true },
     expiredAt: { type: Date },
@@ -207,6 +222,7 @@ EscrowSchema.virtual('isSettled').get(function (this: IEscrow) {
 // A given on-chain transaction hash must only ever be recorded once across
 // all escrows, preventing duplicate ingestion by the indexer.
 EscrowSchema.index({ 'transactions.hash': 1 }, { unique: true, sparse: true });
+EscrowSchema.index({ schemaVersion: 1, needsReverify: 1 });
 
 const Escrow: Model<IEscrow> =
   (mongoose.models.Escrow as Model<IEscrow>) || mongoose.model<IEscrow>('Escrow', EscrowSchema);
