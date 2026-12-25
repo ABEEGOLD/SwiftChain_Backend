@@ -685,6 +685,12 @@ successful release; setting a delivery status alone does not release escrow.
 
 ## Runtime Configuration
 
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `ESCROW_PREAPPROVAL_SECRET` | placeholder | HMAC key the release pre-approval token is signed with. **Must** be overridden in production. |
+| `ESCROW_PREAPPROVAL_TTL_SECONDS` | `300` | Lifetime of a release pre-approval token (30–3600). |
+
+
 Use real environment values from the repository's `.env.example` for the
 database, Redis lock service, Soroban RPC, network passphrase, and escrow
 contract configuration. In particular, event sync defaults to

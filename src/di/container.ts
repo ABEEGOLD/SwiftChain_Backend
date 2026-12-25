@@ -48,6 +48,7 @@ import { driverService } from '../services/driverService';
 import { driverRatingService } from '../services/driverRatingService';
 import * as fleetService from '../services/fleetService';
 import { escrowService } from '../services/escrow.service';
+import { escrowTimelineService } from '../services/escrowTimelineService';
 import { escrowVerificationService } from '../services/escrowVerificationService';
 import { escrowLifecycleService } from '../services/escrowLifecycleService';
 import { escrowTimelineService } from '../services/escrowTimelineService';
@@ -139,6 +140,7 @@ export function createDIContainer(): AwilixContainer {
     [TOKENS.driverRatingService]: asValue(driverRatingService),
     [TOKENS.fleetService]: asValue(fleetService),
     [TOKENS.escrowService]: asValue(escrowService),
+    [TOKENS.escrowTimelineService]: asValue(escrowTimelineService),
     [TOKENS.escrowVerificationService]: asValue(escrowVerificationService),
     [TOKENS.escrowLifecycleService]: asValue(escrowLifecycleService),
     [TOKENS.escrowTimelineService]: asValue(escrowTimelineService),

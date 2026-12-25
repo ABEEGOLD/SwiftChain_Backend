@@ -5,6 +5,11 @@ jest.mock('mongoose', () => ({
   },
 }));
 
+jest.mock('../../src/models/AuditLog', () => ({
+  __esModule: true,
+  default: { find: jest.fn().mockResolvedValue([]) },
+}));
+
 jest.mock('../../src/config/redis', () => ({
   redisClient: {
     status: 'ready',

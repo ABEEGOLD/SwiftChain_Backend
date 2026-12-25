@@ -396,6 +396,58 @@ describe('NotificationService', () => {
     });
   });
 
+  describe('notifyEscrowLifecycle', () => {
+    it('sends proof notifications only to the delivery sender and assigned driver', async () => {
+      const driverId = new Types.ObjectId().toHexString();
+      const unrelatedUserId = new Types.ObjectId().toHexString();
+      const delivery = await createDelivery();
+      delivery.driverId = driverId;
+      await delivery.save();
+
+      await Promise.all([
+        service.registerDevice({ userId, token: 'sender-token', platform: 'android' }),
+        service.registerDevice({ userId: driverId, token: 'driver-token', platform: 'ios' }),
+        service.registerDevice({
+          userId: unrelatedUserId,
+          token: 'unrelated-token',
+          platform: 'web',
+        }),
+      ]);
+
+      const proof = {
+        ledger: 123,
+        transactionHash: 'a'.repeat(64),
+        confirmationCount: 4,
+      };
+      const records = await service.notifyEscrowLifecycle(
+        delivery,
+        'escrow-1',
+        'locked',
+        proof,
+        false,
+      );
+
+      expect(new Set(records.map((record) => String(record.user)))).toEqual(
+        new Set([userId, driverId]),
+      );
+      expect(new Set(provider.sent.flatMap((message) => message.tokens))).toEqual(
+        new Set(['sender-token', 'driver-token']),
+      );
+      expect(provider.sent).toHaveLength(2);
+      for (const message of provider.sent) {
+        expect(message.data).toMatchObject({
+          deliveryId: String(delivery._id),
+          escrowId: 'escrow-1',
+          status: 'locked',
+          ledger: '123',
+          transactionHash: proof.transactionHash,
+          confirmationCount: '4',
+          stale: 'false',
+        });
+      }
+    });
+  });
+
   // ── History ───────────────────────────────────────────────────────────────
 
   describe('listForUser', () => {

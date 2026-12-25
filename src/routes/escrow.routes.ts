@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { escrowController } from '../controllers/escrow.controller';
 import { escrowTimelineController } from '../controllers/escrowTimeline.controller';
 import validate from '../middleware/validate';
+import requireRole from '../middleware/requireRole';
 import { requireIdempotencyKey } from '../middlewares/idempotency';
 import { fundEscrowBodySchema } from '../validators/escrowValidator';
 import {
@@ -10,6 +11,7 @@ import {
   escrowTimelineQuerySchema,
 } from '../validators/escrowTimelineValidator';
 import authenticate from '../middleware/authenticate';
+import { exportEscrowProof } from '../controllers/escrowProofExportController';
 
 /**
  * Escrow routes.
@@ -304,5 +306,106 @@ router.get(
 );
 router.post('/sync', escrowController.sync.bind(escrowController));
 router.post('/release', escrowController.release.bind(escrowController));
+
+/**
+ * @openapi
+ * /v1/escrow/release/redeem:
+ *   post:
+ *     tags: [Escrow]
+ *     summary: Redeem a release pre-approval and release the escrow
+ *     description: |
+ *       Consumes a pre-approval token minted by
+ *       `/v1/escrow/{escrowId}/release/preapprove` and releases the escrow it
+ *       is bound to.
+ *
+ *       The nonce is consumed atomically before the release is delegated, so a
+ *       replay is rejected even if the first attempt's release later fails.
+ *       Release itself still runs through the existing Redlock-guarded path,
+ *       which remains the single serialisation point between a redeem and a
+ *       manual release.
+ *     security:
+ *       - bearerAuth: []
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [token, transactionHash]
+ *             properties:
+ *               token:
+ *                 type: string
+ *                 description: The pre-approval token.
+ *               transactionHash:
+ *                 type: string
+ *                 description: Hash of the on-chain release operation.
+ *               ledger:
+ *                 type: integer
+ *                 description: Ledger sequence, for the audit trail.
+ *     responses:
+ *       200:
+ *         description: Pre-approval redeemed and escrow released
+ *       400:
+ *         description: Malformed token or body
+ *       401:
+ *         description: Token is invalid, unsigned or expired
+ *       403:
+ *         description: Caller is not a driver or admin
+ *       409:
+ *         description: Pre-approval has already been redeemed
+ *       503:
+ *         description: Redis unavailable, so single-use cannot be enforced
+ */
+router.post(
+  '/release/redeem',
+  requireRole(UserRole.DRIVER, UserRole.ADMIN),
+  validate({ body: redeemPreapprovalBodySchema }),
+  escrowReleasePreapprovalController.redeem.bind(escrowReleasePreapprovalController),
+);
+
+/**
+ * @openapi
+ * /v1/escrow/{escrowId}/release/preapprove:
+ *   post:
+ *     tags: [Escrow]
+ *     summary: Mint a one-time release pre-approval after a verified handoff
+ *     description: |
+ *       Issues a short-lived, signed pre-approval bound to one escrow and one
+ *       nonce, which the release flow redeems exactly once. Intended to be
+ *       called after a successful QR handoff, so the frontend can trigger the
+ *       release without re-asserting authorization.
+ *
+ *       Requires proof of delivery to be on record **and** its attestation to
+ *       verify. Three guards back the token: an HMAC signature over the
+ *       payload, a Redis TTL on the nonce, and atomic deletion of that nonce on
+ *       redemption.
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: escrowId
+ *         required: true
+ *         schema: { type: string }
+ *         description: Escrow ObjectId or Soroban contract id.
+ *     responses:
+ *       201:
+ *         description: Pre-approval issued
+ *       403:
+ *         description: Caller is not a driver or admin
+ *       404:
+ *         description: No escrow matches the supplied identifier
+ *       409:
+ *         description: Escrow is not in a releasable state
+ *       422:
+ *         description: Proof of delivery missing or its attestation failed to verify
+ *       503:
+ *         description: Redis unavailable, so single-use cannot be enforced
+ */
+router.post(
+  '/:escrowId/release/preapprove',
+  requireRole(UserRole.DRIVER, UserRole.ADMIN),
+  validate({ params: issuePreapprovalParamsSchema }),
+  escrowReleasePreapprovalController.issue.bind(escrowReleasePreapprovalController),
+);
 
 export default router;
