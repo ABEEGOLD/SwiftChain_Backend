@@ -27,12 +27,19 @@ export interface MemorySnapshot {
   externalMB: number;
 }
 
+export interface BackpressureMetricsSnapshot {
+  totalDrops: number;
+  totalDisconnects: number;
+  dropsByConnection: Record<string, number>;
+}
+
 export interface SocketMetrics {
   connectedSockets: number;
   totalConnections: number;
   totalDisconnections: number;
   messagesProcessed: number;
   messageLatencyMs: LatencySnapshot;
+  backpressure: BackpressureMetricsSnapshot;
   memoryUsageBytes: MemorySnapshot;
   timestamp: string;
 }
@@ -80,6 +87,9 @@ class SocketMetricsService {
   private totalConnections: number = 0;
   private totalDisconnections: number = 0;
   private messagesProcessed: number = 0;
+  private backpressureDropsTotal: number = 0;
+  private backpressureDisconnectsTotal: number = 0;
+  private backpressureDropsBySocket: Map<string, number> = new Map();
   private latencyWindow: LatencyWindow = new LatencyWindow();
   private readonly startTime: Date = new Date();
 
@@ -110,6 +120,31 @@ class SocketMetricsService {
   }
 
   /**
+   * Record a dropped frame due to slow-consumer backpressure for a connection.
+   */
+  public recordBackpressureDrop(socketId: string): void {
+    this.backpressureDropsTotal += 1;
+    this.backpressureDropsBySocket.set(
+      socketId,
+      (this.backpressureDropsBySocket.get(socketId) ?? 0) + 1,
+    );
+  }
+
+  /**
+   * Record a slow-consumer disconnect triggered by backpressure escalation.
+   */
+  public recordBackpressureDisconnect(_socketId: string): void {
+    this.backpressureDisconnectsTotal += 1;
+  }
+
+  /**
+   * Return the total number of backpressure drops recorded for a connection.
+   */
+  public getBackpressureDrops(socketId: string): number {
+    return this.backpressureDropsBySocket.get(socketId) ?? 0;
+  }
+
+  /**
    * Get a snapshot of all metrics at the current moment.
    */
   public getMetrics(): SocketMetrics {
@@ -121,6 +156,11 @@ class SocketMetricsService {
       totalDisconnections: this.totalDisconnections,
       messagesProcessed: this.messagesProcessed,
       messageLatencyMs: this.latencyWindow.percentiles(),
+      backpressure: {
+        totalDrops: this.backpressureDropsTotal,
+        totalDisconnects: this.backpressureDisconnectsTotal,
+        dropsByConnection: Object.fromEntries(this.backpressureDropsBySocket.entries()),
+      },
       memoryUsageBytes: {
         heapUsedMB: Math.round((memory.heapUsed / 1024 / 1024) * 100) / 100,
         heapTotalMB: Math.round((memory.heapTotal / 1024 / 1024) * 100) / 100,
@@ -139,6 +179,9 @@ class SocketMetricsService {
     this.totalConnections = 0;
     this.totalDisconnections = 0;
     this.messagesProcessed = 0;
+    this.backpressureDropsTotal = 0;
+    this.backpressureDisconnectsTotal = 0;
+    this.backpressureDropsBySocket.clear();
     this.latencyWindow.clear();
     logger.info('[SocketMetrics] Metrics reset');
   }

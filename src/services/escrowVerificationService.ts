@@ -10,8 +10,13 @@ import {
 import { escrowRepository, EscrowRepository } from '../repositories/EscrowRepository';
 import { deliveryRepository, DeliveryRepository } from '../repositories/DeliveryRepository';
 import type { IDelivery } from '../models/Delivery';
+import {
+  indexerStatusRepository,
+  IndexerStatusRepository,
+} from '../repositories/IndexerStatusRepository';
 import type { ISorobanRpcClient } from './providers/sorobanRpcClient';
 import { defaultSorobanRpcClient } from './providers/adapters';
+import { stellarConfig } from '../config/stellar';
 import env from '../config/env';
 import AppError from '../utils/AppError';
 import logger from '../config/logger';
@@ -34,12 +39,14 @@ export class EscrowVerificationService {
   constructor(
     private readonly escrows: EscrowRepository = escrowRepository,
     private readonly deliveries: DeliveryRepository = deliveryRepository,
+    private readonly indexerStatuses: IndexerStatusRepository = indexerStatusRepository,
     private readonly rpcClient: Pick<
       ISorobanRpcClient,
       'getLatestLedger'
     > = defaultSorobanRpcClient,
     private readonly signingSecret: string = env.ESCROW_VERIFICATION_SIGNING_SECRET,
     private readonly now: () => Date = (): Date => new Date(),
+    private readonly webhooks: WebhookService = webhookService,
   ) {}
 
   async getByEscrowId(
@@ -93,6 +100,17 @@ export class EscrowVerificationService {
       );
     }
     return this.serializeAtLedger(input.escrow, input.latestLedger);
+  }
+
+  async isLedgerStale(escrow: IEscrow, latestLedger: number): Promise<boolean> {
+    const checkpoint = await this.indexerStatuses.findByNetwork(stellarConfig.network);
+    const proofLedger = this.selectProofTransaction(escrow)?.ledger ?? escrow.lastSyncedLedger ?? 0;
+    const latestKnownLedger = Math.max(
+      checkpoint?.lastProcessedLedger ?? 0,
+      escrow.lastSyncedLedger ?? 0,
+      proofLedger,
+    );
+    return latestLedger < latestKnownLedger;
   }
 
   private async getForEscrow(

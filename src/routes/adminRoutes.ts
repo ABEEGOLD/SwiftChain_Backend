@@ -9,6 +9,9 @@ import { UserRole } from '../interfaces/IUser';
 import { buildQueryOptions } from '../middlewares/queryMiddleware';
 import { QueryFeatureConfig } from '../types/query';
 import { searchAdminDrivers } from '../controllers/adminDriverSearchController';
+import { listVerificationAudit } from '../controllers/auditController';
+import validate from '../middleware/validate';
+import { verificationAuditQuerySchema } from '../validators/verificationAuditValidator';
 import { getAdminProofMetrics } from '../controllers/metricsController';
 
 const router = Router();
@@ -472,6 +475,13 @@ router.get(
 router.get(
   '/explorer/entities/:entityType/:entityId',
   eventLogController.getEventsForEntity.bind(eventLogController),
+);
+
+// Verification audit trail (who verified which proof, and when).
+router.get(
+  '/verification-audit',
+  validate({ query: verificationAuditQuerySchema }),
+  listVerificationAudit,
 );
 
 export default router;
