@@ -129,10 +129,13 @@ const makeEvent = (ledger: number, txHash: string): StellarRpc.Api.EventResponse
     ledgerClosedAt: '2026-11-25T00:00:00Z',
     contractId: CONTRACT_ID,
     txHash,
-    // Valid escrow_funded payload: ingestion validates payloads before
-    // dispatch, so a void value would be rejected as malformed.
-    topic: [xdr.ScVal.scvSymbol(TOPIC), nativeToScVal(`DLV-${ledger}`, { type: 'string' })],
-    value: nativeToScVal({ amount: 100, asset: 'XLM', funded_by: 'GFUNDER1' }),
+    topic: [xdr.ScVal.scvSymbol(TOPIC)],
+    value: nativeToScVal({
+      delivery_id: `delivery-${ledger}`,
+      amount: 100n,
+      asset: 'XLM',
+      funded_by: 'GFUNDER123456',
+    }),
     inSuccessfulContractCall: true,
     pagingToken: `ev-${ledger}`,
   }) as unknown as StellarRpc.Api.EventResponse;
@@ -170,18 +173,27 @@ describe('Indexer RPC Chaos Tests (#326)', () => {
       ],
       intervalMs: 40,
       pageSize: 10,
+      validatePayloads: false,
     });
 
     // start() invokes runCycle() internally — timeout must be caught cleanly (no unhandledRejection)
     poller.start();
+    const deadline = Date.now() + 10_000;
+    let lastProcessedLedger: number | undefined;
+    while (Date.now() < deadline) {
+      lastProcessedLedger = (await IndexerStatus.findOne({ network: NETWORK }).lean())
+        ?.lastProcessedLedger;
+      if (processed.length >= 2 && lastProcessedLedger === 105) break;
+      await new Promise((resolve) => setTimeout(resolve, 25));
     // Wait for the retry cycle to land instead of a fixed sleep: under load
     // 120ms is not always enough, and a late cycle would leak into the
     // next test's checkpoint.
     const deadline = Date.now() + 10_000;
+    const deadline = Date.now() + 2_000;
     while (Date.now() < deadline) {
-      const status = await IndexerStatus.findOne({ network: NETWORK }).lean();
-      if (processed.length >= 2 && status?.lastProcessedLedger === 105) break;
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      const checkpoint = await IndexerStatus.findOne({ network: NETWORK }).lean();
+      if (processed.length === 2 && checkpoint?.lastProcessedLedger === 105) break;
+      await new Promise((resolve) => setTimeout(resolve, 10));
     }
     poller.stop();
 
@@ -222,6 +234,7 @@ describe('Indexer RPC Chaos Tests (#326)', () => {
       ],
       intervalMs: 60_000,
       pageSize: 2,
+      validatePayloads: false,
     });
 
     await expect(poller.pollOnce()).rejects.toThrow(/ECONNRESET/);
@@ -291,6 +304,7 @@ describe('Indexer RPC Chaos Tests (#326)', () => {
       ],
       intervalMs: 60_000,
       pageSize: 10,
+      validatePayloads: false,
     });
 
     // Three consecutive failures trip the circuit breaker

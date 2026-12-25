@@ -26,12 +26,12 @@ const handleValidationErrorDB = (err: MongooseError.ValidationError): AppError =
 const sendErrorDev = (err: AppError, _req: Request, res: Response): void => {
   // In development we include the stack in the `error` field so it is still
   // accessible, but the top-level envelope always matches the standard shape.
-  sendError(res, err.stack ?? err.message, err.statusCode, err.message);
+  sendError(res, err.code ?? err.stack ?? err.message, err.statusCode, err.message);
 };
 
 const sendErrorProd = (err: AppError, _req: Request, res: Response): void => {
   if (err.isOperational) {
-    sendError(res, err.message, err.statusCode, err.message);
+    sendError(res, err.code ?? err.message, err.statusCode, err.message);
   } else {
     logger.error('ERROR 💥', err);
     sendError(res, 'Something went very wrong!', 500, 'Something went very wrong!');

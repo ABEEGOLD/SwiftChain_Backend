@@ -1,19 +1,18 @@
-jest.mock('mongoose', () => ({
-  connection: {
-    readyState: 1,
-    getClient: jest.fn(() => ({ topology: { s: { servers: new Map() } } })),
-  },
-}));
+jest.mock('mongoose', () => {
+  const actual = jest.requireActual('mongoose');
+  return {
+    ...actual,
+    connection: {
+      ...actual.connection,
+      readyState: 1,
+      getClient: jest.fn(() => ({ topology: { s: { servers: new Map() } } })),
+    },
+  };
+});
 
-// prometheusMetricsService imports the AuditLog model, whose schema needs
-// mongoose.Schema/Types that the mongoose mock above does not provide.
 jest.mock('../../src/models/AuditLog', () => ({
   __esModule: true,
-  default: {
-    find: jest.fn(() => ({
-      select: jest.fn(() => ({ lean: jest.fn().mockResolvedValue([]) })),
-    })),
-  },
+  default: { find: jest.fn().mockResolvedValue([]) },
 }));
 
 jest.mock('../../src/config/redis', () => ({

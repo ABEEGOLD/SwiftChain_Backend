@@ -1,9 +1,12 @@
 import { Router } from 'express';
 import { escrowController } from '../controllers/escrow.controller';
+import { escrowTimelineController } from '../controllers/escrowTimeline.controller';
 import validate from '../middleware/validate';
+import requireRole from '../middleware/requireRole';
 import { requireIdempotencyKey } from '../middlewares/idempotency';
 import { fundEscrowBodySchema, verifyEscrowParamsSchema } from '../validators/escrowValidator';
 import authenticate from '../middleware/authenticate';
+import { verifyEscrow } from '../controllers/escrowController';
 
 /**
  * Escrow routes.
@@ -12,12 +15,16 @@ import authenticate from '../middleware/authenticate';
  *
  * Endpoints:
  *   POST /api/v1/escrow/fund                  — record an on-chain escrow_funded event (idempotent)
+ *   GET  /api/v1/escrow/:id/verify             — versioned on-chain verification proof
  *   GET  /api/v1/escrow/delivery/:deliveryId  — escrow record for a delivery
  *   GET  /api/v1/escrow/contract/:contractId  — escrow record for a contract id
  *   GET  /api/v1/escrow/contract/:contractId/verify — verify escrow against on-chain balance
  *   GET  /api/v1/escrow/:escrowId/verification — canonical verification DTO
  *   POST /api/v1/escrow/sync                  — manually trigger an escrow_funded indexer poll
  *   POST /api/v1/escrow/release               — release an escrow with distributed locking
+ *   GET  /api/v1/escrow/:escrowId/timeline    — proof-bearing escrow activity timeline
+ *   GET  /api/v1/escrow/delivery/:deliveryId/timeline
+ *                                             — the same timeline, keyed by delivery
  */
 const router = Router();
 
@@ -231,8 +238,200 @@ router.get(
 
 router.get('/delivery/:deliveryId', escrowController.getByDelivery.bind(escrowController));
 router.get('/contract/:contractId', escrowController.getByContract.bind(escrowController));
+router.get('/:id/verify', verifyEscrow);
 router.get('/:escrowId/verification', escrowController.getVerification.bind(escrowController));
+
+/**
+ * @openapi
+ * /v1/escrow/delivery/{deliveryId}/timeline:
+ *   get:
+ *     tags: [Escrow]
+ *     summary: Escrow activity timeline for a delivery
+ *     description: |
+ *       The chronological, proof-bearing history of the escrow guarding a
+ *       delivery. Identical in shape to `/v1/escrow/{escrowId}/timeline`.
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: deliveryId
+ *         required: true
+ *         schema: { type: string }
+ *         description: MongoDB ObjectId of the delivery.
+ *       - in: query
+ *         name: limit
+ *         schema: { type: integer, default: 25, minimum: 1, maximum: 100 }
+ *       - in: query
+ *         name: cursor
+ *         schema: { type: string }
+ *       - in: query
+ *         name: order
+ *         schema: { type: string, enum: [asc, desc], default: asc }
+ *     responses:
+ *       200:
+ *         description: Versioned, paginated escrow activity timeline
+ *       404:
+ *         description: No escrow exists for the delivery
+ */
+router.get(
+  '/delivery/:deliveryId/timeline',
+  validate({
+    params: escrowTimelineByDeliveryParamsSchema,
+    query: escrowTimelineQuerySchema,
+  }),
+  escrowTimelineController.getByDeliveryId.bind(escrowTimelineController),
+);
+
+/**
+ * @openapi
+ * /v1/escrow/{escrowId}/timeline:
+ *   get:
+ *     tags: [Escrow]
+ *     summary: Escrow activity timeline with on-chain proofs
+ *     description: |
+ *       Returns every escrow transition — created, funded, disputed, expired,
+ *       released, refunded, resolved — in chronological order, each carrying
+ *       the on-chain proof that backs it (ledger sequence, event index,
+ *       transaction hash, event hash and confirmation count).
+ *
+ *       Transitions are aggregated from the event correlation layer and the
+ *       escrow's own recorded transaction history, ordered by
+ *       `(ledgerSequence, eventIndex)` and deduplicated, so a transition
+ *       recorded by both the indexer and the API appears exactly once with the
+ *       strongest available proof.
+ *
+ *       The timeline itself is served from the database. Confirmation counts
+ *       additionally require the current network ledger height; when the
+ *       Soroban RPC node is unreachable the response still succeeds with
+ *       `proofDegraded: true` and `confirmations: null`.
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: escrowId
+ *         required: true
+ *         schema: { type: string }
+ *         description: |
+ *           Escrow ObjectId, the id of the delivery it secures, or the Soroban
+ *           contract id holding the funds.
+ *       - in: query
+ *         name: limit
+ *         schema: { type: integer, default: 25, minimum: 1, maximum: 100 }
+ *         description: Entries per page.
+ *       - in: query
+ *         name: cursor
+ *         schema: { type: string }
+ *         description: Opaque cursor from a previous response's `pagination.nextCursor`.
+ *       - in: query
+ *         name: order
+ *         schema: { type: string, enum: [asc, desc], default: asc }
+ *         description: Chronological (`asc`) or most-recent-first (`desc`).
+ *     responses:
+ *       200:
+ *         description: Versioned, paginated escrow activity timeline
+ *       400:
+ *         description: Malformed escrow id, cursor or paging parameters
+ *       401:
+ *         description: Missing or invalid bearer token
+ *       404:
+ *         description: No escrow matches the supplied identifier
+ */
+router.get(
+  '/:escrowId/timeline',
+  validate({
+    params: escrowTimelineParamsSchema,
+    query: escrowTimelineQuerySchema,
+  }),
+  escrowTimelineController.getByEscrowId.bind(escrowTimelineController),
+);
 router.post('/sync', escrowController.sync.bind(escrowController));
 router.post('/release', escrowController.release.bind(escrowController));
+
+/**
+ * @openapi
+ * /v1/escrow/{id}/verify:
+ *   get:
+ *     tags: [Escrow]
+ *     summary: Get a versioned on-chain verification proof for an escrow
+ *     description: |
+ *       Derives a verification proof from indexed EventLog and EventCorrelation
+ *       records. Escrows without on-chain backing are returned as unverified.
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema:
+ *           type: string
+ *         description: Escrow id, delivery id, contract id, or transaction hash.
+ *     responses:
+ *       200:
+ *         description: Escrow verification proof
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 success:
+ *                   type: boolean
+ *                   example: true
+ *                 message:
+ *                   type: string
+ *                 data:
+ *                   $ref: '#/components/schemas/EscrowEventVerificationResponse'
+ *       400:
+ *         $ref: '#/components/responses/ValidationError'
+ *       401:
+ *         $ref: '#/components/responses/Unauthorized'
+ *       404:
+ *         $ref: '#/components/responses/NotFound'
+ */
+
+/**
+ * @openapi
+ * /v1/escrows/{id}/verify:
+ *   get:
+ *     tags: [Escrow]
+ *     summary: Get a versioned on-chain verification proof for an escrow (plural alias)
+ *     description: |
+ *       Alias of `/v1/escrow/{id}/verify`. Derives a verification proof from
+ *       indexed EventLog and EventCorrelation records.
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema:
+ *           type: string
+ *         description: Escrow id, delivery id, contract id, or transaction hash.
+ *     responses:
+ *       200:
+ *         description: Escrow verification proof
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 success:
+ *                   type: boolean
+ *                   example: true
+ *                 message:
+ *                   type: string
+ *                 data:
+ *                   $ref: '#/components/schemas/EscrowEventVerificationResponse'
+ *       400:
+ *         $ref: '#/components/responses/ValidationError'
+ *       401:
+ *         $ref: '#/components/responses/Unauthorized'
+ *       404:
+ *         $ref: '#/components/responses/NotFound'
+ */
+
+/** Router exposing only the plural `/v1/escrows/:id/verify` alias. */
+export const escrowVerificationRoutes = Router();
+escrowVerificationRoutes.use(authenticate);
+escrowVerificationRoutes.get('/:id/verify', verifyEscrow);
 
 export default router;
