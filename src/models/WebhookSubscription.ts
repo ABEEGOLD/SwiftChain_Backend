@@ -24,7 +24,8 @@ export enum WebhookEvent {
   HANDOFF_FAILED = 'handoff.failed',
   DELIVERY_BATCH = 'delivery.batch',
   ESCROW_VERIFIED = 'escrow.verified',
-  ESCROW_RELEASED = 'escrow.released',
+  ESCROW_DRIFT_DETECTED = 'escrow.drift_detected',
+  ESCROW_PROOF_EXPIRED = 'escrow.proof_expired',
 }
 
 export interface IWebhookSubscription extends Document {

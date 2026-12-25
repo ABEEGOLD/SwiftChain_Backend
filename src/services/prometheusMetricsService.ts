@@ -150,30 +150,46 @@ class PrometheusMetricsService {
     bucketCounts: TOKEN_LIFETIME_BUCKETS_SECONDS.map(() => 0),
   };
   private qrV1LegacyUsedTotal = 0;
-  private eventDlqTotal = 0;
-  private eventDlqRequeuedTotal = 0;
-  private escrowProofInvalidatedTotal = 0;
-  private escrowVerifyCacheHitTotal = 0;
-  private escrowVerifyThrottledTotal = 0;
+  private readonly escrowVerifyDuration = new Map<string, HistogramSnapshot>();
+  private readonly escrowVerifyResults = new Map<string, number>();
+  private readonly escrowVerifyFailures = new Map<string, number>();
+  private readonly escrowVerificationEvents = new Map<string, number>();
+  private reconciliationRunsTotal = 0;
+  private reconciliationSkippedTotal = 0;
+  private reconciliationDurationSeconds = 0;
+  private reconciliationLagSeconds = 0;
 
-  public recordEventDlqEnqueued(): void {
-    this.eventDlqTotal += 1;
+  public recordReconciliationRun(durationMs: number, lagMs = 0): void {
+    this.reconciliationRunsTotal += 1;
+    this.reconciliationDurationSeconds += Math.max(0, durationMs) / 1000;
+    this.reconciliationLagSeconds = Math.max(this.reconciliationLagSeconds, Math.max(0, lagMs) / 1000);
   }
 
-  public recordEventDlqRequeued(): void {
-    this.eventDlqRequeuedTotal += 1;
+  public recordReconciliationSkipped(): void {
+    this.reconciliationSkippedTotal += 1;
   }
 
-  public recordEscrowProofInvalidated(count: number): void {
-    this.escrowProofInvalidatedTotal += Math.max(0, count);
+  public recordEscrowVerification(
+    network: string,
+    result: 'verified' | 'drift' | 'failed',
+    durationMs: number,
+  ): void {
+    const safeNetwork = safeMetricLabel(network);
+    const resultKey = `${safeNetwork}:${result}`;
+    this.escrowVerifyResults.set(resultKey, (this.escrowVerifyResults.get(resultKey) ?? 0) + 1);
+    if (result === 'failed') {
+      this.escrowVerifyFailures.set(safeNetwork, (this.escrowVerifyFailures.get(safeNetwork) ?? 0) + 1);
+    }
+    const histogram = this.escrowVerifyDuration.get(safeNetwork) ?? { count: 0, sumSeconds: 0, bucketCounts: LATENCY_BUCKETS_SECONDS.map(() => 0) };
+    const seconds = Math.max(0, durationMs) / 1000;
+    histogram.count += 1;
+    histogram.sumSeconds += seconds;
+    LATENCY_BUCKETS_SECONDS.forEach((boundary, index) => { if (seconds <= boundary) histogram.bucketCounts[index] += 1; });
+    this.escrowVerifyDuration.set(safeNetwork, histogram);
   }
 
-  public recordEscrowVerifyCacheHit(): void {
-    this.escrowVerifyCacheHitTotal += 1;
-  }
-
-  public recordEscrowVerifyThrottled(): void {
-    this.escrowVerifyThrottledTotal += 1;
+  public recordEscrowVerificationEvent(event: string): void {
+    this.escrowVerificationEvents.set(event, (this.escrowVerificationEvents.get(event) ?? 0) + 1);
   }
 
   public recordHandoffVerification(
@@ -669,27 +685,24 @@ class PrometheusMetricsService {
       'Total legacy v1 QR tokens accepted during v2 migration.',
       this.qrV1LegacyUsedTotal,
     );
-    counter('event_dlq_total', 'Total events routed to the dead-letter queue.', this.eventDlqTotal);
-    counter(
-      'event_dlq_requeued_total',
-      'Total dead-letter events successfully re-queued.',
-      this.eventDlqRequeuedTotal,
-    );
-    counter(
-      'escrow_proof_invalidated_total',
-      'Total cached escrow proofs invalidated by ledger rollback.',
-      this.escrowProofInvalidatedTotal,
-    );
-    counter(
-      'escrow_verify_cache_hit_total',
-      'Total escrow verification requests served from proof cache.',
-      this.escrowVerifyCacheHitTotal,
-    );
-    counter(
-      'escrow_verify_throttled_total',
-      'Total escrow verification requests rejected by abuse protection.',
-      this.escrowVerifyThrottledTotal,
-    );
+    lines.push('# HELP escrow_verify_duration_seconds Escrow verification latency by network.', '# TYPE escrow_verify_duration_seconds histogram');
+    for (const [network, histogram] of this.escrowVerifyDuration) {
+      LATENCY_BUCKETS_SECONDS.forEach((boundary, index) => lines.push(`escrow_verify_duration_seconds_bucket${labelsToString({ network, le: boundary })} ${histogram.bucketCounts[index]}`));
+      lines.push(`escrow_verify_duration_seconds_bucket${labelsToString({ network, le: '+Inf' })} ${histogram.count}`);
+      lines.push(`escrow_verify_duration_seconds_sum${labelsToString({ network })} ${histogram.sumSeconds}`);
+      lines.push(`escrow_verify_duration_seconds_count${labelsToString({ network })} ${histogram.count}`);
+    }
+    lines.push('# HELP escrow_verify_result_total Escrow verification outcomes.', '# TYPE escrow_verify_result_total counter');
+    for (const [key, value] of this.escrowVerifyResults) {
+      const [network, result] = key.split(':');
+      lines.push(`escrow_verify_result_total${labelsToString({ network, result })} ${value}`);
+    }
+    lines.push('# HELP escrow_verification_events_total Webhook verification events emitted.', '# TYPE escrow_verification_events_total counter');
+    for (const [event, value] of this.escrowVerificationEvents) lines.push(`escrow_verification_events_total${labelsToString({ event })} ${value}`);
+    gauge('escrow_reconciliation_runs_total', 'Completed escrow reconciliation runs.', this.reconciliationRunsTotal);
+    counter('escrow_reconciliation_skipped_total', 'Reconciliation runs skipped due to overlap.', this.reconciliationSkippedTotal);
+    gauge('escrow_reconciliation_duration_seconds_total', 'Cumulative reconciliation runtime.', this.reconciliationDurationSeconds);
+    gauge('escrow_reconciliation_lag_seconds', 'Maximum observed reconciliation scheduling lag.', this.reconciliationLagSeconds);
 
     return lines.join('\n') + '\n';
   }
