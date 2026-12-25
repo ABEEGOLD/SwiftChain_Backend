@@ -5,6 +5,9 @@ import { Schema, model, Document, Types } from 'mongoose';
  */
 export type EvidenceStorageDriver = 'local' | 's3';
 
+/** Hash algorithm used to anchor uploaded evidence bytes. */
+export type EvidenceHashAlgorithm = 'sha256';
+
 /**
  * Persisted metadata for a single piece of media evidence uploaded in
  * connection with a delivery dispute.
@@ -34,6 +37,12 @@ export interface IEvidence extends Document {
 
   /** File size in bytes. */
   sizeBytes: number;
+
+  /** Stable SHA-256 content hash of the stored bytes, computed at upload time. */
+  contentHash: string;
+
+  /** Hash algorithm used for `contentHash`. */
+  hashAlgorithm: EvidenceHashAlgorithm;
 
   createdAt: Date;
   updatedAt: Date;
@@ -83,6 +92,19 @@ const EvidenceSchema = new Schema<IEvidence>(
       type: Number,
       required: true,
       min: 1,
+    },
+
+    contentHash: {
+      type: String,
+      required: [true, 'contentHash is required'],
+      match: [/^[a-f0-9]{64}$/, 'contentHash must be a lowercase SHA-256 hex digest'],
+    },
+
+    hashAlgorithm: {
+      type: String,
+      enum: ['sha256'],
+      default: 'sha256',
+      required: true,
     },
   },
   {

@@ -15,6 +15,36 @@ export enum DisputeStatus {
   REJECTED = 'rejected',
 }
 
+export interface IDisputeEvidenceHash {
+  /** Public URL of the uploaded evidence item. */
+  url: string;
+  /** SHA-256 hex digest of the evidence bytes. */
+  contentHash: string;
+  /** Hash algorithm used for `contentHash`. */
+  hashAlgorithm: 'sha256';
+  /** Evidence document id, when the item was uploaded through the evidence service. */
+  evidenceId?: string;
+  /** Time the hash was recorded on the dispute. */
+  attestedAt: Date;
+}
+
+export interface IDisputeAttestationPayload {
+  schema: 'swiftchain.dispute.v1';
+  disputeId: string;
+  deliveryId: string;
+  status: DisputeStatus;
+  evidenceHashes: Array<{ url: string; contentHash: string }>;
+  timestamp: string;
+}
+
+/** HMAC-signed attestation anchoring the dispute record and its evidence hashes. */
+export interface IDisputeAttestation {
+  payload: IDisputeAttestationPayload;
+  canonicalPayload: string;
+  signature: string;
+  signedAt: Date;
+}
+
 export interface IDispute extends Document {
   /** On-chain dispute identifier (bytes32 string from the Soroban contract). */
   disputeId?: string;
@@ -25,6 +55,10 @@ export interface IDispute extends Document {
   reason: DisputeReason;
   description: string;
   evidenceUrls: string[];
+  /** Content hashes anchored for evidence items uploaded to this dispute. */
+  evidenceHashes: IDisputeEvidenceHash[];
+  /** Signed attestation over the dispute and its evidence hashes. */
+  attestation?: IDisputeAttestation;
   status: DisputeStatus;
   /** Ledger sequence at which the dispute was opened on-chain. */
   openedLedger?: number;
@@ -53,6 +87,50 @@ const DisputeSchema = new Schema<IDispute>(
     },
     description: { type: String, required: true },
     evidenceUrls: { type: [String], default: (): string[] => [] },
+    evidenceHashes: {
+      type: [
+        new Schema<IDisputeEvidenceHash>(
+          {
+            url: { type: String, required: true },
+            contentHash: { type: String, required: true },
+            hashAlgorithm: { type: String, enum: ['sha256'], default: 'sha256', required: true },
+            evidenceId: { type: String },
+            attestedAt: { type: Date, required: true },
+          },
+          { _id: false },
+        ),
+      ],
+      default: (): IDisputeEvidenceHash[] => [],
+    },
+    attestation: {
+      type: new Schema<IDisputeAttestation>(
+        {
+          payload: {
+            schema: { type: String, required: true },
+            disputeId: { type: String, required: true },
+            deliveryId: { type: String, required: true },
+            status: { type: String, required: true },
+            evidenceHashes: {
+              type: [
+                new Schema(
+                  {
+                    url: { type: String, required: true },
+                    contentHash: { type: String, required: true },
+                  },
+                  { _id: false },
+                ),
+              ],
+              default: [],
+            },
+            timestamp: { type: String, required: true },
+          },
+          canonicalPayload: { type: String, required: true },
+          signature: { type: String, required: true },
+          signedAt: { type: Date, required: true },
+        },
+        { _id: false },
+      ),
+    },
     status: {
       type: String,
       enum: Object.values(DisputeStatus),

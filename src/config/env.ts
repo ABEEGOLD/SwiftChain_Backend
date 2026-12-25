@@ -339,6 +339,8 @@ interface EnvConfig {
    * fails if it is still in place without a signing key.
    */
   POD_ATTESTATION_SECRET: string;
+  /** HMAC secret used to sign dispute evidence attestations. Min 16 chars. */
+  DISPUTE_ATTESTATION_SECRET: string;
   /**
    * Stellar secret seed (`S...`) whose Ed25519 key signs PoD payloads.
    * Preferred over the HMAC secret: third parties verify with the public
@@ -693,6 +695,7 @@ const envSchema = z.object({
   // ── Proof of delivery ──────────────────────────────────────────────────────
   PROOF_OF_DELIVERY_MAX_SIZE_MB: numeric(z.coerce.number().int().min(1).default(8)),
   POD_ATTESTATION_SECRET: z.string().trim().min(16).default('change_me_in_prod_change_me'),
+  DISPUTE_ATTESTATION_SECRET: z.string().trim().min(16).default('change_me_in_prod_change_me'),
   POD_ATTESTATION_SIGNING_KEY: z.preprocess(
     blankToUndefined,
     z

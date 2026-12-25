@@ -134,6 +134,8 @@ describe('getEvidenceForDispute', () => {
       originalName: 'old.jpg',
       mimeType: 'image/jpeg',
       sizeBytes: 10,
+      contentHash: 'a'.repeat(64),
+      hashAlgorithm: 'sha256',
       createdAt: new Date('2024-01-01'),
     });
     await Evidence.create({
@@ -145,6 +147,8 @@ describe('getEvidenceForDispute', () => {
       originalName: 'new.jpg',
       mimeType: 'image/jpeg',
       sizeBytes: 10,
+      contentHash: 'b'.repeat(64),
+      hashAlgorithm: 'sha256',
       createdAt: new Date('2024-06-01'),
     });
 
