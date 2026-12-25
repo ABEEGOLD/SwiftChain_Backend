@@ -32,4 +32,11 @@ function resolveEscrowIndexerConfig(): EscrowIndexerConfig {
   };
 }
 
-export const escrowIndexerConfig: EscrowIndexerConfig = resolveEscrowIndexerConfig();
+export const escrowIndexerConfig: EscrowIndexerConfig = {
+  get contractId(): string {
+    return resolveEscrowIndexerConfig().contractId;
+  },
+  get fundedEventTopic(): string {
+    return env.ESCROW_FUNDED_EVENT_TOPIC;
+  },
+};

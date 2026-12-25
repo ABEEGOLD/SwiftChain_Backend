@@ -17,6 +17,10 @@ export const TOKENS = {
   driverRatingService: 'driverRatingService',
   fleetService: 'fleetService',
   escrowService: 'escrowService',
+  escrowTimelineService: 'escrowTimelineService',
+  escrowVerificationService: 'escrowVerificationService',
+  escrowLifecycleService: 'escrowLifecycleService',
+  escrowTimelineService: 'escrowTimelineService',
   disputeService: 'disputeService',
   adminService: 'adminService',
   dashboardService: 'dashboardService',
@@ -33,6 +37,7 @@ export const TOKENS = {
   indexerService: 'indexerService',
   monitorService: 'monitorService',
   idempotencyService: 'idempotencyService',
+  reconciliationService: 'reconciliationService',
 
   // External SDK clients behind provider interfaces (issue #222)
   routingProvider: 'routingProvider',
@@ -54,6 +59,7 @@ export const TOKENS = {
   indexerAlertModel: 'indexerAlertModel',
   indexerStatusModel: 'indexerStatusModel',
   idempotencyRecordModel: 'idempotencyRecordModel',
+  reconciliationRecordModel: 'reconciliationRecordModel',
 
   // Config & Infrastructure
   logger: 'logger',
@@ -68,6 +74,7 @@ export const TOKENS = {
   driverRatingController: 'driverRatingController',
   fleetController: 'fleetController',
   escrowController: 'escrowController',
+  escrowTimelineController: 'escrowTimelineController',
   disputeController: 'disputeController',
   adminController: 'adminController',
   dashboardController: 'dashboardController',
@@ -80,4 +87,5 @@ export const TOKENS = {
   indexerController: 'indexerController',
   monitorController: 'monitorController',
   stellarController: 'stellarController',
+  reconciliationController: 'reconciliationController',
 } as const;

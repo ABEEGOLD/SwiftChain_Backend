@@ -57,13 +57,26 @@ export const updateDeliveryStatus = async (
       return next(new AppError('Invalid status value', 400));
     }
 
-    const user = (req as Request & { user?: { _id?: unknown; id?: unknown } }).user;
+    const user = (req as Request & { user?: { _id?: unknown; id?: unknown; role?: string } }).user;
     const userId = user?._id ?? user?.id;
     const actor = userId
-      ? { type: 'user' as const, id: String(userId) }
+      ? {
+          type: 'user' as const,
+          id: String(userId),
+          // Role gates the completion proof-gate override (issue #381).
+          role: typeof user?.role === 'string' ? user.role : undefined,
+        }
       : { type: 'system' as const };
 
-    const delivery = await deliveryService.updateStatus(id, nextStatus as DeliveryStatus, actor);
+    const adminOverride = req.body?.adminOverride === true;
+    const overrideReason =
+      typeof req.body?.overrideReason === 'string' ? req.body.overrideReason : undefined;
+
+    const delivery = await deliveryService.updateStatus(id, nextStatus as DeliveryStatus, actor, {
+      adminOverride,
+      overrideReason,
+      actorRole: user?.role,
+    });
 
     sendSuccess(res, delivery, 'Delivery status updated successfully');
   } catch (error) {

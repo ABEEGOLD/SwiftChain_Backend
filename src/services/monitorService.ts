@@ -5,6 +5,7 @@ import { stellarConfig } from '../config/stellar';
 import { sorobanService } from '../blockchain/soroban.service';
 import { IndexerStatus, IIndexerStatus } from '../models/IndexerStatus';
 import { IndexerAlert, IIndexerAlert } from '../models/IndexerAlert';
+import { indexerLagAlertService } from './indexerLagAlertService';
 
 // ─── DTOs ──────────────────────────────────────────────────────────────────────
 
@@ -16,6 +17,7 @@ export interface IndexerLagCheckResult {
   thresholdLedgers: number;
   breached: boolean;
   checkedAt: string;
+  alertLevel: 'normal' | 'warning' | 'critical' | 'pager';
 }
 
 // ─── Checkpoint helpers ──────────────────────────────────────────────────────
@@ -106,6 +108,7 @@ export const checkIndexerLag = async (): Promise<IndexerLagCheckResult> => {
     typeof rawNetworkLedger === 'number' ? rawNetworkLedger : status.lastProcessedLedger;
 
   const lagLedgers = Math.max(0, networkLedger - status.lastProcessedLedger);
+  const alertLevel = indexerLagAlertService.evaluate(lagLedgers * 1000);
   const thresholdLedgers = env.INDEXER_LAG_ALERT_THRESHOLD;
   const breached = lagLedgers > thresholdLedgers;
 
@@ -117,6 +120,7 @@ export const checkIndexerLag = async (): Promise<IndexerLagCheckResult> => {
     thresholdLedgers,
     breached,
     checkedAt,
+    alertLevel,
   };
 
   if (!breached) {

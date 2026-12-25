@@ -1,5 +1,11 @@
 import { Types } from 'mongoose';
-import Escrow, { EscrowStatus, IEscrow, IEscrowTransaction } from '../models/Escrow';
+import Escrow, {
+  EscrowLockStatus,
+  EscrowStatus,
+  EscrowTransactionType,
+  IEscrow,
+  IEscrowTransaction,
+} from '../models/Escrow';
 import { BaseRepository } from './BaseRepository';
 import { ReadOptions, WriteOptions } from './types';
 
@@ -34,9 +40,75 @@ export class EscrowRepository extends BaseRepository<IEscrow> {
     return this.findOne({ contractId }, options);
   }
 
+  /**
+   * Look up an escrow by ObjectId first and fall back to its Soroban contract
+   * id. Used by reconciliation, whose callers may identify an escrow either way.
+   */
+  async findByIdOrContractId(
+    identifier: string,
+    options?: ReadOptions<IEscrow>,
+  ): Promise<IEscrow | null> {
+    const value = identifier.trim();
+    if (!value) return null;
+    if (this.isValidId(value)) return this.findById(value, options);
+    if (value.startsWith('C')) return this.findByContractId(value, options);
+    return null;
+  }
+
+  /**
+   * List escrows in the given statuses that carry a contract id, oldest
+   * `updatedAt` first so long-unchecked records are reconciled earliest.
+   */
+  async findActiveWithContractId(statuses: EscrowStatus[], limit?: number): Promise<IEscrow[]> {
+    const options: ReadOptions<IEscrow> = { sort: { updatedAt: 1 } };
+    if (typeof limit === 'number' && limit > 0) options.limit = limit;
+    return this.find(
+      {
+        status: { $in: statuses },
+        contractId: { $exists: true, $nin: [null, ''] },
+      },
+      options,
+    );
+  }
+
   /** All escrows currently in a given lifecycle state. */
   async findByStatus(status: EscrowStatus, options?: ReadOptions<IEscrow>): Promise<IEscrow[]> {
     return this.find({ status }, options);
+  }
+
+  async findBySchemaVersion(
+    schemaVersion: string,
+    options?: ReadOptions<IEscrow>,
+  ): Promise<IEscrow[]> {
+    return this.find({ schemaVersion }, options);
+  }
+
+  async findNeedingReverification(options?: ReadOptions<IEscrow>): Promise<IEscrow[]> {
+    return this.find({ needsReverify: true }, options);
+  }
+
+  async stampVerificationVersion(
+    id: string,
+    schemaVersion: string,
+    abiVersion: string,
+    verifiedAt: Date,
+  ): Promise<IEscrow | null> {
+    return this.updateById(id, {
+      $set: {
+        schemaVersion,
+        abiVersion,
+        lastVerifiedAt: verifiedAt,
+        needsReverify: false,
+      },
+    });
+  }
+
+  async flagAbiVersionMismatch(activeAbiVersion: string): Promise<number> {
+    const result = await this.model.updateMany(
+      { abiVersion: { $exists: true, $ne: activeAbiVersion } },
+      { $set: { needsReverify: true } },
+    );
+    return result.modifiedCount;
   }
 
   /**

@@ -14,6 +14,38 @@ import swaggerJSDoc from 'swagger-jsdoc';
 type SchemaMap = NonNullable<swaggerJSDoc.Components['schemas']>;
 
 export const schemas: SchemaMap = {
+  EscrowEventVerificationResponse: {
+    type: 'object',
+    properties: {
+      schemaVersion: { type: 'string', example: '1.0' },
+      dtoVersion: { type: 'string', example: '1.0' },
+      escrowId: { type: 'string', nullable: true },
+      deliveryId: { type: 'string', nullable: true },
+      contractId: { type: 'string', nullable: true },
+      status: { type: 'string', nullable: true },
+      verified: { type: 'boolean' },
+      verificationStatus: { type: 'string', enum: ['verified', 'unverified'] },
+      ledgerSequence: { type: 'integer', nullable: true },
+      transactionHash: { type: 'string', nullable: true },
+      confirmedAt: { type: 'string', format: 'date-time', nullable: true },
+      confirmationCount: { type: 'integer', example: 0 },
+      proofs: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            eventType: { type: 'string' },
+            topic: { type: 'string' },
+            ledgerSequence: { type: 'integer' },
+            transactionHash: { type: 'string' },
+            eventHash: { type: 'string' },
+            confirmedAt: { type: 'string', format: 'date-time', nullable: true },
+          },
+        },
+      },
+      generatedAt: { type: 'string', format: 'date-time' },
+    },
+  },
   // ─── Errors & envelopes ─────────────────────────────────────────────────────
   ErrorResponse: {
     type: 'object',
@@ -274,6 +306,39 @@ export const schemas: SchemaMap = {
       sizeBytes: { type: 'integer', example: 204800 },
       uploadedBy: { type: 'string', example: '6512f1a2b3c4d5e6f7890abc' },
       uploadedAt: { type: 'string', format: 'date-time' },
+      contentHash: { type: 'string', example: 'a3f1...' },
+    },
+  },
+  HandoffStatus: {
+    type: 'object',
+    properties: {
+      deliveryId: { type: 'string', example: '6512f1a2b3c4d5e6f7890abc' },
+      state: {
+        type: 'string',
+        enum: ['issued', 'verified', 'expired', 'reused'],
+        example: 'issued',
+      },
+      timestamps: {
+        type: 'object',
+        properties: {
+          issuedAt: { type: 'string', format: 'date-time', nullable: true },
+          expiresAt: { type: 'string', format: 'date-time', nullable: true },
+          verifiedAt: { type: 'string', format: 'date-time', nullable: true },
+          lastAttemptAt: { type: 'string', format: 'date-time', nullable: true },
+        },
+      },
+      actorId: { type: 'string', nullable: true },
+      onChainProof: {
+        type: 'object',
+        nullable: true,
+        properties: {
+          contractId: { type: 'string', nullable: true },
+          ledgerSequence: { type: 'integer', nullable: true },
+          transactionHash: { type: 'string', nullable: true },
+          confirmationCount: { type: 'integer', example: 1 },
+        },
+      },
+      reason: { type: 'string', nullable: true },
     },
   },
   BulkDeliveryRowError: {
@@ -360,6 +425,142 @@ export const schemas: SchemaMap = {
       },
     },
   },
+  EscrowStatusAttestationPayload: {
+    type: 'object',
+    description:
+      'Canonical escrow status snapshot. Serialization for the digest uses UTF-8 JSON with object keys sorted lexicographically at every depth.',
+    properties: {
+      schemaVersion: { type: 'string', example: '1.0' },
+      attestationType: { type: 'string', example: 'escrow_status' },
+      escrowId: { type: 'string', example: '6512f1a2b3c4d5e6f7890abc' },
+      deliveryId: { type: 'string', example: '6512f1a2b3c4d5e6f7890abd' },
+      contractId: { type: 'string', nullable: true },
+      status: { type: 'string', example: 'locked' },
+      balance: {
+        type: 'object',
+        properties: {
+          amount: { type: 'number', example: 150.0 },
+          assetCode: { type: 'string', example: 'XLM' },
+          assetIssuer: { type: 'string', nullable: true },
+        },
+      },
+      ledger: {
+        type: 'object',
+        properties: {
+          lastSyncedLedger: { type: 'integer', nullable: true, example: 1234600 },
+        },
+      },
+      timestamps: {
+        type: 'object',
+        properties: {
+          createdAt: { type: 'string', format: 'date-time', nullable: true },
+          updatedAt: { type: 'string', format: 'date-time', nullable: true },
+          lockedAt: { type: 'string', format: 'date-time', nullable: true },
+          releasedAt: { type: 'string', format: 'date-time', nullable: true },
+          refundedAt: { type: 'string', format: 'date-time', nullable: true },
+          expiresAt: { type: 'string', format: 'date-time', nullable: true },
+          resolvedAt: { type: 'string', format: 'date-time', nullable: true },
+        },
+      },
+      transactions: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            hash: { type: 'string' },
+            type: { type: 'string', enum: ['fund', 'release', 'refund'] },
+            ledger: { type: 'integer', nullable: true },
+            recordedAt: { type: 'string', format: 'date-time', nullable: true },
+          },
+        },
+      },
+      issuedAt: { type: 'string', format: 'date-time' },
+    },
+  },
+  EscrowStatusAttestation: {
+    type: 'object',
+    properties: {
+      payload: { $ref: '#/components/schemas/EscrowStatusAttestationPayload' },
+      digest: {
+        type: 'string',
+        description: 'Lowercase hex SHA-256 of the canonical payload JSON.',
+        example: '9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08',
+      },
+      signature: {
+        type: 'string',
+        description: 'Base64-encoded Ed25519 signature over the raw 32 digest bytes.',
+      },
+      algorithm: { type: 'string', enum: ['ed25519'], example: 'ed25519' },
+      publicKeyFingerprint: {
+        type: 'string',
+        description: 'Lowercase hex SHA-256 of the signer raw 32-byte Ed25519 public key.',
+      },
+    },
+  },
+  EscrowAttestationResponse: {
+    type: 'object',
+    properties: {
+      success: { type: 'boolean', example: true },
+      data: { $ref: '#/components/schemas/EscrowStatusAttestation' },
+      error: { type: 'string', nullable: true, example: null },
+      message: { type: 'string', example: 'Escrow status attestation generated successfully' },
+    },
+  },
+  EscrowVerificationResponse: {
+    type: 'object',
+    description:
+      'Versioned escrow verification DTO. Balances reflect persisted escrow values; stale proofs never carry an attestation.',
+    required: ['version', 'status', 'stale', 'proof', 'timestamps', 'balances', 'attestation'],
+    properties: {
+      version: { type: 'string', enum: ['1.0'] },
+      status: {
+        type: 'string',
+        enum: ['pending', 'locked', 'released', 'refunded', 'disputed', 'expired', 'resolved'],
+      },
+      stale: {
+        type: 'boolean',
+        description: 'True when Soroban RPC is behind the stored ledger checkpoint.',
+      },
+      proof: {
+        type: 'object',
+        required: ['ledger', 'transactionHash', 'confirmationCount'],
+        properties: {
+          ledger: { type: 'integer', nullable: true },
+          transactionHash: { type: 'string', nullable: true },
+          confirmationCount: { type: 'integer', minimum: 0 },
+        },
+      },
+      timestamps: {
+        type: 'object',
+        properties: {
+          createdAt: { type: 'string', format: 'date-time' },
+          updatedAt: { type: 'string', format: 'date-time' },
+          lockedAt: { type: 'string', format: 'date-time', nullable: true },
+          releasedAt: { type: 'string', format: 'date-time', nullable: true },
+          refundedAt: { type: 'string', format: 'date-time', nullable: true },
+          verifiedAt: { type: 'string', format: 'date-time' },
+        },
+      },
+      balances: {
+        type: 'object',
+        description: 'Persisted escrow amount and asset; not a live contract balance read.',
+        properties: {
+          amount: { type: 'number', minimum: 0 },
+          assetCode: { type: 'string' },
+          assetIssuer: { type: 'string', nullable: true },
+        },
+      },
+      attestation: {
+        type: 'object',
+        nullable: true,
+        properties: {
+          algorithm: { type: 'string', enum: ['HMAC-SHA256'] },
+          signature: { type: 'string', pattern: '^[a-f0-9]{64}$' },
+          signedAt: { type: 'string', format: 'date-time' },
+        },
+      },
+    },
+  },
 
   // ─── Webhooks ───────────────────────────────────────────────────────────────
   WebhookSubscription: {
@@ -383,6 +584,8 @@ export const schemas: SchemaMap = {
             'delivery.in_progress',
             'delivery.completed',
             'delivery.cancelled',
+            'escrow.verified',
+            'escrow.released',
           ],
         },
       },
@@ -413,6 +616,8 @@ export const schemas: SchemaMap = {
             'delivery.in_progress',
             'delivery.completed',
             'delivery.cancelled',
+            'escrow.verified',
+            'escrow.released',
           ],
         },
       },
@@ -595,6 +800,8 @@ export const schemas: SchemaMap = {
             'delivery.in_progress',
             'delivery.completed',
             'delivery.cancelled',
+            'escrow.locked',
+            'escrow.released',
           ],
         },
       },

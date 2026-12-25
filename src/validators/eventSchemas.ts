@@ -112,10 +112,18 @@ export const deliveryStatusUpdatedPayloadSchema = z.object({
   status: z.enum(deliveryStatusValues),
 });
 
+export const handoffVerifiedPayloadSchema = z.object({
+  delivery_id: nonEmptyString,
+  verified_at: nonNegativeNumber.optional(),
+  proof_hash: nonEmptyString.optional(),
+  recipient: nonEmptyString.optional(),
+});
+
 export type ValidatedDeliveryCreatedPayload = z.infer<typeof deliveryCreatedPayloadSchema>;
 export type ValidatedDeliveryStatusUpdatedPayload = z.infer<
   typeof deliveryStatusUpdatedPayloadSchema
 >;
+export type ValidatedHandoffVerifiedPayload = z.infer<typeof handoffVerifiedPayloadSchema>;
 
 // ─── Dispute family schemas ────────────────────────────────────────────────────
 
@@ -157,6 +165,7 @@ export const eventPayloadSchemas: Record<EventFamily, Record<string, z.ZodTypeAn
   delivery: {
     delivery_created: deliveryCreatedPayloadSchema,
     delivery_status_updated: deliveryStatusUpdatedPayloadSchema,
+    handoff_verified: handoffVerifiedPayloadSchema,
   },
   dispute: {
     dispute_opened: disputeOpenedPayloadSchema,
@@ -235,11 +244,17 @@ function extractSorobanEventPayload(
     const topicVal = event.topic?.[index];
     return topicVal ? (scValToNative(topicVal) as unknown) : undefined;
   };
+  const decodeTopicStringAt = (index: number): string | undefined => {
+    const value = decodeTopicAt(index);
+    if (typeof value === 'string' && value.trim().length > 0) return value.trim();
+    if (typeof value === 'number' || typeof value === 'bigint') return String(value);
+    return undefined;
+  };
 
   if (eventType === 'escrow') {
     if (topic === 'escrow_funded') {
       return {
-        deliveryId: decodeTopicAt(1) ?? data.delivery_id ?? data.deliveryId,
+        deliveryId: decodeTopicStringAt(1) ?? data.delivery_id ?? data.deliveryId,
         amount: data.amount,
         asset: data.asset,
         assetIssuer: data.asset_issuer ?? data.assetIssuer,
@@ -249,7 +264,7 @@ function extractSorobanEventPayload(
 
     if (topic === 'escrow_released' || topic === 'escrow_refunded') {
       return {
-        escrowId: decodeTopicAt(1) ?? data.escrow_id ?? data.escrowId,
+        escrowId: decodeTopicStringAt(1) ?? data.escrow_id ?? data.escrowId,
         amount: data.amount,
         asset: data.asset,
         recipient: data.recipient,
@@ -261,8 +276,17 @@ function extractSorobanEventPayload(
   }
 
   if (eventType === 'delivery') {
+    if (topic === 'handoff_verified') {
+      return {
+        delivery_id: decodeTopicAt(1) ?? data.delivery_id,
+        verified_at: data.verified_at,
+        proof_hash: data.proof_hash,
+        recipient: data.recipient,
+      };
+    }
+
     return {
-      delivery_id: data.delivery_id ?? decodeTopicAt(1),
+      delivery_id: data.delivery_id ?? decodeTopicStringAt(1),
       contract_id: data.contract_id,
       status: data.status,
     };
@@ -271,8 +295,8 @@ function extractSorobanEventPayload(
   if (eventType === 'dispute') {
     if (topic === 'dispute_opened') {
       return {
-        disputeId: decodeTopicAt(1) ?? data.dispute_id ?? data.disputeId,
-        deliveryId: decodeTopicAt(2) ?? data.delivery_id ?? data.deliveryId,
+        disputeId: decodeTopicStringAt(1) ?? data.dispute_id ?? data.disputeId,
+        deliveryId: decodeTopicStringAt(2) ?? data.delivery_id ?? data.deliveryId,
         openedBy: data.opened_by ?? data.openedBy,
         reason: data.reason,
         ledgerSequence: event.ledger,
@@ -281,7 +305,7 @@ function extractSorobanEventPayload(
 
     if (topic === 'dispute_resolved') {
       return {
-        disputeId: decodeTopicAt(1) ?? data.dispute_id ?? data.disputeId,
+        disputeId: decodeTopicStringAt(1) ?? data.dispute_id ?? data.disputeId,
         resolution: data.resolution,
         ledgerSequence: event.ledger,
       };
@@ -290,7 +314,8 @@ function extractSorobanEventPayload(
 
   if (eventType === 'reputation') {
     return {
-      driverAddress: decodeTopicAt(1) ?? data.driver_address ?? data.driverAddress,
+      driverAddress:
+        decodeTopicStringAt(1) ?? data.driver_address ?? data.driverAddress ?? data.driver_id,
       points: data.points,
       ledgerSequence: event.ledger,
     };

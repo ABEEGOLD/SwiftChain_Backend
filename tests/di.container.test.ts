@@ -85,6 +85,7 @@ describe('DI Container', () => {
         TOKENS.indexerAlertModel,
         TOKENS.indexerStatusModel,
         TOKENS.idempotencyRecordModel,
+        TOKENS.reconciliationRecordModel,
       ];
 
       models.forEach((token) => {
@@ -146,6 +147,8 @@ describe('DI Container', () => {
         TOKENS.driverRatingService,
         TOKENS.fleetService,
         TOKENS.escrowService,
+        TOKENS.escrowVerificationService,
+        TOKENS.escrowLifecycleService,
         TOKENS.disputeService,
         TOKENS.adminService,
         TOKENS.eventLogService,
@@ -161,6 +164,7 @@ describe('DI Container', () => {
         TOKENS.indexerService,
         TOKENS.monitorService,
         TOKENS.idempotencyService,
+        TOKENS.reconciliationService,
         TOKENS.routingProvider,
         TOKENS.sorobanRpcClient,
         TOKENS.imagesStorage,

@@ -14,8 +14,13 @@
     "lint": "eslint . --ext .ts",
     "format": "prettier --write .",
     "test": "jest",
+    "test:unit": "jest tests/unit",
+    "indexer:backfill": "ts-node src/cli/indexer-backfill.ts",
     "test:coverage": "jest --coverage",
+    "test:performance": "jest tests/performance --runInBand",
     "test:e2e:soroban": "RUN_SOROBAN_E2E=true jest tests/e2e/sorobanStandalone.test.ts",
+    "test:e2e:funding-window": "RUN_SOROBAN_E2E=true jest tests/e2e/escrowFundingWindow.test.ts",
+    "test:e2e:qr-replay": "jest --runInBand tests/e2e/qrReplayRejection.test.ts",
     "test:mutation": "stryker run",
     "prepare": "husky install"
   },

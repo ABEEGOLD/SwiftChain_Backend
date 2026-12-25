@@ -86,6 +86,59 @@ describe('WebhookService - Versioning and Batching (Issue #243)', () => {
   });
 
   describe('Payload Versioning (schemaVersion)', () => {
+    it('dispatches handoff verified and failed events with proof references', async () => {
+      const verifiedWebhook = await webhookService.registerWebhook({
+        merchantId,
+        url: 'https://merchant.example.com/handoff-verified',
+        events: [WebhookEvent.HANDOFF_VERIFIED],
+      });
+      const failedWebhook = await webhookService.registerWebhook({
+        merchantId,
+        url: 'https://merchant.example.com/handoff-failed',
+        events: [WebhookEvent.HANDOFF_FAILED],
+      });
+
+      mockedAxios.post
+        .mockResolvedValueOnce({ status: 200, data: { ok: true } })
+        .mockResolvedValueOnce({ status: 200, data: { ok: true } });
+
+      const delivery = {
+        _id: new Types.ObjectId(),
+        sender: new Types.ObjectId(merchantId),
+        trackingNumber: 'TRK-HANDOFF',
+        status: DeliveryStatus.IN_PROGRESS,
+        driverId: 'DRV-HANDOFF',
+        handoffTokenHash: 'handoff-hash',
+        handoffTokenUsedAt: new Date('2026-12-19T15:51:37.532Z'),
+        proofOfDelivery: {
+          contentHash: 'proof-content-hash',
+          imageUrl: 'https://cdn.example.com/proof.jpg',
+        },
+      } as unknown as IDelivery;
+
+      await webhookService.dispatchHandoffEvent(delivery, WebhookEvent.HANDOFF_VERIFIED, {
+        proofReference: 'proof-content-hash',
+        verificationReference: 'handoff-hash',
+      });
+      await webhookService.dispatchHandoffEvent(delivery, WebhookEvent.HANDOFF_FAILED, {
+        reason: 'QR token has expired',
+        proofReference: 'proof-content-hash',
+      });
+
+      expect(mockedAxios.post).toHaveBeenCalledTimes(2);
+      expect(verifiedWebhook.webhook._id).toBeDefined();
+      expect(failedWebhook.webhook._id).toBeDefined();
+
+      const firstPayload = mockedAxios.post.mock.calls[0][1] as Record<string, unknown>;
+      const secondPayload = mockedAxios.post.mock.calls[1][1] as Record<string, unknown>;
+      expect(firstPayload.event).toBe(WebhookEvent.HANDOFF_VERIFIED);
+      expect((firstPayload.data as Record<string, unknown>).proofReference).toBe(
+        'proof-content-hash',
+      );
+      expect(secondPayload.event).toBe(WebhookEvent.HANDOFF_FAILED);
+      expect((secondPayload.data as Record<string, unknown>).reason).toBe('QR token has expired');
+    });
+
     it('dispatches single-event payload with schemaVersion 1.0 and valid signature', async () => {
       const { webhook, secret } = await webhookService.registerWebhook({
         merchantId,
@@ -132,6 +185,47 @@ describe('WebhookService - Versioning and Batching (Issue #243)', () => {
       expect(attempt).toBeDefined();
       expect(attempt?.status).toBe(WebhookDeliveryStatus.SUCCESS);
       expect(attempt?.payload.schemaVersion).toBe(DEFAULT_WEBHOOK_SCHEMA_VERSION);
+    });
+
+    it.each([
+      [WebhookEvent.ESCROW_VERIFIED, 'locked' as const],
+      [WebhookEvent.ESCROW_RELEASED, 'released' as const],
+    ])('dispatches %s with an HMAC-signed proof and delivery attempt', async (event, status) => {
+      const { webhook, secret } = await webhookService.registerWebhook({
+        merchantId,
+        url: 'https://merchant.example.com/escrow',
+        events: [event],
+      });
+      mockedAxios.post.mockResolvedValueOnce({ status: 200, data: { ok: true } });
+      const delivery = {
+        _id: new Types.ObjectId(),
+        sender: new Types.ObjectId(merchantId),
+        trackingNumber: 'TRK-ESCROW',
+        status: DeliveryStatus.FUNDED,
+      } as unknown as IDelivery;
+      const proof = {
+        ledger: 123,
+        transactionHash: 'a'.repeat(64),
+        confirmationCount: 3,
+      };
+
+      await webhookService.dispatchEscrowEvent(delivery, 'escrow-record-id', status, proof, false);
+      await webhookService.dispatchEscrowEvent(delivery, 'escrow-record-id', status, proof, false);
+
+      expect(mockedAxios.post).toHaveBeenCalledTimes(1);
+      const [, sentPayload, config] = mockedAxios.post.mock.calls[0];
+      const payload = sentPayload as Record<string, unknown>;
+      expect(payload.event).toBe(event);
+      expect(payload.data).toEqual(
+        expect.objectContaining({ escrowId: 'escrow-record-id', status, proof, stale: false }),
+      );
+      const signature = (config?.headers as Record<string, string>)['X-SwiftChain-Signature'];
+      expect(webhookService.verifySignature(JSON.stringify(payload), signature, secret)).toBe(true);
+
+      const attempt = await WebhookDeliveryAttempt.findOne({ webhook: webhook._id });
+      expect(attempt?.event).toBe(event);
+      expect(attempt?.status).toBe(WebhookDeliveryStatus.SUCCESS);
+      expect(await WebhookDeliveryAttempt.countDocuments({ webhook: webhook._id })).toBe(1);
     });
   });
 

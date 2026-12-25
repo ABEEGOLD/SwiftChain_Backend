@@ -1,8 +1,18 @@
-jest.mock('mongoose', () => ({
-  connection: {
-    readyState: 1,
-    getClient: jest.fn(() => ({ topology: { s: { servers: new Map() } } })),
-  },
+jest.mock('mongoose', () => {
+  const actual = jest.requireActual('mongoose');
+  return {
+    ...actual,
+    connection: {
+      ...actual.connection,
+      readyState: 1,
+      getClient: jest.fn(() => ({ topology: { s: { servers: new Map() } } })),
+    },
+  };
+});
+
+jest.mock('../../src/models/AuditLog', () => ({
+  __esModule: true,
+  default: { find: jest.fn().mockResolvedValue([]) },
 }));
 
 jest.mock('../../src/config/redis', () => ({
@@ -41,6 +51,13 @@ jest.mock('../../src/services/monitorService', () => ({
     networkLedger: 125,
     lagLedgers: 25,
   }),
+}));
+
+jest.mock('../../src/models/AuditLog', () => ({
+  __esModule: true,
+  default: {
+    find: jest.fn(),
+  },
 }));
 
 import prometheusMetricsService from '../../src/services/prometheusMetricsService';

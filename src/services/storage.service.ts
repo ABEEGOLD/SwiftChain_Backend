@@ -23,6 +23,10 @@ export interface StoredObject {
 export interface StorageDriver {
   /** Persist `buffer` under a unique key derived from `originalName` and return its URL. */
   upload(buffer: Buffer, originalName: string, mimeType: string): Promise<StoredObject>;
+  /** Read back the raw bytes stored under `key` so content hashes can be re-verified. */
+  read(key: string): Promise<Buffer>;
+  /** Return a URL that can read an existing object for the requested duration. */
+  getReadUrl(key: string, expiresInSeconds: number): Promise<string>;
   /** Remove the object stored under `key`. Missing objects are not an error. */
   delete(key: string): Promise<void>;
 }
@@ -61,6 +65,11 @@ export class LocalStorageDriver implements StorageDriver {
     return { key, url };
   }
 
+  public async read(key: string): Promise<Buffer> {
+    const absolutePath = this.resolveWithinRoot(key, 'read');
+    return fs.readFile(absolutePath);
+  }
+
   public async delete(key: string): Promise<void> {
     const absolutePath = this.resolveWithinRoot(key, 'delete');
 
@@ -72,11 +81,16 @@ export class LocalStorageDriver implements StorageDriver {
     }
   }
 
+  public async getReadUrl(key: string, _expiresInSeconds: number): Promise<string> {
+    const encodedKey = key.split('/').map(encodeURIComponent).join('/');
+    return `${env.APP_BASE_URL.replace(/\/$/, '')}/uploads/${encodedKey}`;
+  }
+
   /**
    * Resolve `key` against the upload root and refuse anything that escapes it
    * (e.g. `../../etc/passwd`), for both reads/writes and deletes.
    */
-  private resolveWithinRoot(key: string, action: 'write' | 'delete'): string {
+  private resolveWithinRoot(key: string, action: 'write' | 'read' | 'delete'): string {
     const root = path.resolve(process.cwd(), this.uploadDir);
     const absolutePath = path.resolve(root, key);
     if (!absolutePath.startsWith(root + path.sep)) {
@@ -137,9 +151,28 @@ export class S3StorageDriver implements StorageDriver {
     return { key, url };
   }
 
+  public async read(key: string): Promise<Buffer> {
+    const response = await this.client.send(
+      new GetObjectCommand({ Bucket: env.AWS_S3_BUCKET, Key: key }),
+    );
+    if (!response.Body) {
+      throw new Error(`Stored S3 object body is empty — key=${key}`);
+    }
+    const bytes = await response.Body.transformToByteArray();
+    return Buffer.from(bytes);
+  }
+
   public async delete(key: string): Promise<void> {
     await this.client.send(new DeleteObjectCommand({ Bucket: env.AWS_S3_BUCKET, Key: key }));
     logger.debug(`[Storage] S3 object deleted — bucket=${env.AWS_S3_BUCKET} key=${key}`);
+  }
+
+  public async getReadUrl(key: string, expiresInSeconds: number): Promise<string> {
+    return getSignedUrl(
+      this.client,
+      new GetObjectCommand({ Bucket: env.AWS_S3_BUCKET, Key: key }),
+      { expiresIn: expiresInSeconds },
+    );
   }
 }
 

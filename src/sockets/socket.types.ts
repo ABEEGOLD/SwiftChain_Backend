@@ -1,4 +1,8 @@
 import { Socket } from 'socket.io';
+import type { EscrowVerificationProof } from '../interfaces/escrowVerification';
+import type { ContractEventFrame, ContractEventUpdatedFrame } from './eventContracts';
+import type { TopicSubscribePayload, TopicSubscriptionAck } from './topicSubscriptions';
+import type { IssuedFeedCursor, ReplayFromCursorResult } from '../services/eventFeedService';
 
 /**
  * Payload broadcast to a delivery room when the escrow indexer confirms a
@@ -17,6 +21,26 @@ export interface DeliveryStatusUpdatedPayload {
   seq?: number;
   /** ISO timestamp the milestone occurred. */
   occurredAt?: string;
+}
+
+/** Proof broadcast only to the delivery room and its participant notification rooms. */
+export interface EscrowLifecycleSocketPayload {
+  deliveryId: string;
+  escrowId: string;
+  status: 'locked' | 'released';
+  proof: EscrowVerificationProof;
+  stale: boolean;
+}
+
+export interface HandoffEventPayload {
+  deliveryId: string;
+  event: 'handoff.verified' | 'handoff.failed';
+  outcome: 'verified' | 'failed';
+  reason?: string;
+  proofReference?: string;
+  verificationReference?: string;
+  handoffTokenHash?: string;
+  occurredAt: string;
 }
 
 /**
@@ -220,6 +244,29 @@ export interface ServerToClientEvents {
   auth_refresh_ack: (payload: AuthRefreshAckPayload) => void;
   /** Push a chain-confirmed delivery status change to a delivery room. */
   delivery_status_updated: (payload: DeliveryStatusUpdatedPayload) => void;
+  /** Push an indexer-confirmed escrow lock to delivery participants. */
+  escrow_locked: (payload: EscrowLifecycleSocketPayload) => void;
+  /** Push an indexer-confirmed escrow release to delivery participants. */
+  escrow_released: (payload: EscrowLifecycleSocketPayload) => void;
+  handoff_event: (payload: HandoffEventPayload) => void;
+  /** Live decoded Soroban contract event with proof and confirmation metadata. */
+  contract_event: (payload: ContractEventFrame) => void;
+  /** Confirmation-count / verdict update for a previously emitted contract event. */
+  contract_event_updated: (payload: ContractEventUpdatedFrame) => void;
+  /** Acknowledgement for topic `subscribe` requests. */
+  subscribe_ack: (payload: TopicSubscriptionAck) => void;
+  /** Acknowledgement for topic `unsubscribe` requests. */
+  unsubscribe_ack: (payload: TopicSubscriptionAck) => void;
+  /** Current opaque event-feed cursor issued to this connection. */
+  feed_cursor: (payload: IssuedFeedCursor) => void;
+  /** Emitted after cursor-based replay finishes on reconnection/resume. */
+  feed_replay_complete: (payload: {
+    replayedCount: number;
+    nextCursor: string | null;
+    hasMore: boolean;
+  }) => void;
+  /** Error emitted when cursor validation or feed resume fails. */
+  feed_error: (payload: { code: string; message: string }) => void;
   /** A chat message broadcast to a delivery room. */
   message: (payload: ChatMessageBroadcast) => void;
   /** A participant started/stopped typing in a delivery room. */
@@ -292,6 +339,15 @@ export interface ClientToServerEvents {
   typing: (payload: TypingPayload) => void;
   /** Read receipt for messages in a joined delivery room. */
   read_receipt: (payload: ReadReceiptPayload) => void;
+  /** Subscribe to specific on-chain event topics (eventType + optional contractId). */
+  subscribe: (payload: TopicSubscribePayload, ack?: (res: TopicSubscriptionAck) => void) => void;
+  /** Unsubscribe from specific on-chain event topics. */
+  unsubscribe: (payload: TopicSubscribePayload, ack?: (res: TopicSubscriptionAck) => void) => void;
+  /** Resume event feed from an opaque cursor with bounded pagination. */
+  'feed:resume': (
+    payload: { cursor: string; limit?: number },
+    ack?: (res: ReplayFromCursorResult) => void,
+  ) => void;
 }
 
 /**
