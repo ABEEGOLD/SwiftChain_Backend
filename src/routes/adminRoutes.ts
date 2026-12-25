@@ -391,6 +391,8 @@ router.get('/dlq', dlqController.getDlqEntries);
  *         description: Successfully retried the DLQ entry
  */
 router.post('/dlq/:id/retry', dlqController.retryDlqEntry);
+router.post('/dlq/requeue/bulk', dlqController.retryMany);
+router.delete('/dlq', dlqController.deleteMany);
 
 /**
  * @openapi

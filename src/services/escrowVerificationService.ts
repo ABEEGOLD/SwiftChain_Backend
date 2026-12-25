@@ -19,9 +19,7 @@ import { defaultSorobanRpcClient } from './providers/adapters';
 import { stellarConfig } from '../config/stellar';
 import env from '../config/env';
 import AppError from '../utils/AppError';
-import logger from '../config/logger';
-import { contractAbiService } from './contractAbiService';
-import prometheusMetricsService from './prometheusMetricsService';
+import { verificationProofCacheService } from './verificationProofCacheService';
 
 export interface EscrowVerificationRequester {
   id: string;
@@ -158,14 +156,21 @@ export class EscrowVerificationService {
       );
     }
 
-    const response = await this.serializeAtLedger(escrow, latestLedger, activeAbiVersion, false);
-    await this.escrows.stampVerificationVersion(
+    const cached = await verificationProofCacheService.get(
       String(escrow._id),
-      ESCROW_VERIFICATION_RESPONSE_VERSION,
-      activeAbiVersion,
-      this.now(),
+      env.STELLAR_NETWORK,
+      latestLedger,
     );
-    return response;
+    if (cached) return cached;
+
+    const verification = await this.serializeAtLedger(escrow, latestLedger);
+    await verificationProofCacheService.set(
+      String(escrow._id),
+      env.STELLAR_NETWORK,
+      latestLedger,
+      verification,
+    );
+    return verification;
   }
 
   private async assertAccess(

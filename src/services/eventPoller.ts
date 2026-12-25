@@ -40,8 +40,7 @@ import prometheusMetricsService from './prometheusMetricsService';
 import { defaultSorobanRpcClient } from './providers/adapters';
 import prometheusMetricsService from './prometheusMetricsService';
 import { contractAbiService } from './contractAbiService';
-import prometheusMetricsService from './prometheusMetricsService';
-import { eventFeedService } from './eventFeedService';
+import { verificationProofCacheService } from './verificationProofCacheService';
 import {
   EventFamily,
   EventPayloadValidationError,
@@ -295,10 +294,29 @@ export class EventPoller implements EventReplayer {
     const toLedger = latest.sequence;
 
     const checkpoint = await IndexerStatus.findOne({ network }).lean();
-    const bootstrapLedger = checkpoint ? null : await resolveStartLedger();
-    const fromLedger = checkpoint
-      ? checkpoint.lastProcessedLedger + 1
-      : clampColdStartLedger(bootstrapLedger ?? toLedger, toLedger);
+    if (checkpoint && toLedger < checkpoint.lastProcessedLedger) {
+      await verificationProofCacheService.invalidateFromLedger(network, toLedger + 1);
+      await IndexerStatus.updateOne(
+        { network },
+        { $set: { lastProcessedLedger: toLedger, lastProcessedAt: new Date() } },
+      );
+      indexerLog(
+        'warn',
+        '[EventPoller] Ledger rollback detected; checkpoint and proof cache invalidated',
+        { ledgerSeq: toLedger, contractId: this.options.contractId },
+        { network, previousLedger: checkpoint.lastProcessedLedger },
+      );
+      return {
+        fromLedger: toLedger,
+        toLedger,
+        fetched: 0,
+        processed: 0,
+        duplicates: 0,
+        failed: 0,
+      };
+    }
+    // With no checkpoint yet, begin at the head rather than replaying history.
+    const fromLedger = checkpoint ? checkpoint.lastProcessedLedger + 1 : toLedger;
 
     const { contractId } = this.options;
     const result: PollCycleResult = {
@@ -329,18 +347,27 @@ export class EventPoller implements EventReplayer {
     );
 
     let batch: Array<{ subscription: EventSubscription; event: StellarRpc.Api.EventResponse }> = [];
-    for await (const event of this.fetchEvents(fromLedger, toLedger, budget)) {
-      result.fetched += 1;
+    try {
+      for await (const event of this.fetchEvents(fromLedger, toLedger)) {
+        result.fetched += 1;
 
-      const subscription = this.subscriptionForEvent(event);
-      if (!subscription) continue;
+        const subscription = this.subscriptionForEvent(event);
+        if (!subscription) continue;
 
-      batch.push({ subscription, event });
-      if (batch.length >= this.batchSize) {
-        const outcomes = await this.ingestBatch(batch, correlationId);
+        batch.push({ subscription, event });
+        if (batch.length >= this.batchSize) {
+          const outcomes = await this.ingestBatch(batch);
+          for (const outcome of outcomes) result[outcome] += 1;
+          batch = [];
+        }
+      }
+    } catch (error) {
+      if (batch.length > 0) {
+        const outcomes = await this.ingestBatch(batch);
         for (const outcome of outcomes) result[outcome] += 1;
         batch = [];
       }
+      throw error;
     }
 
     if (batch.length > 0) {

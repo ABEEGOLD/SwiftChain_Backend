@@ -10,7 +10,7 @@ import {
   escrowTimelineQuerySchema,
 } from '../validators/escrowTimelineValidator';
 import authenticate from '../middleware/authenticate';
-import { createEscrowPublicProofLink } from '../controllers/escrowProofController';
+import { verificationRateLimit } from '../middleware/verificationRateLimit';
 
 /**
  * Escrow routes.
@@ -193,34 +193,21 @@ router.post(
 
 // Every escrow endpoint, including fund, requires a valid JWT.
 
-router.get('/delivery/:deliveryId', escrowController.getByDelivery.bind(escrowController));
-router.get('/contract/:contractId', escrowController.getByContract.bind(escrowController));
-
-// Verification and proof endpoints (cached, versioned proof DTO).
-router.get('/:escrowId/verify', escrowController.verify.bind(escrowController));
-router.get('/:escrowId/proof', escrowController.viewProof.bind(escrowController));
-router.get('/:escrowId/proof/export', escrowController.exportProof.bind(escrowController));
-
-// Proof-bearing chronological activity timeline.
 router.get(
-  '/delivery/:deliveryId/timeline',
-  validate({
-    params: escrowTimelineByDeliveryParamsSchema,
-    query: escrowTimelineQuerySchema,
-  }),
-  escrowTimelineController.getByDeliveryId.bind(escrowTimelineController),
+  '/delivery/:deliveryId',
+  verificationRateLimit,
+  escrowController.getByDelivery.bind(escrowController),
 );
 router.get(
-  '/:escrowId/timeline',
-  validate({
-    params: escrowTimelineParamsSchema,
-    query: escrowTimelineQuerySchema,
-  }),
-  escrowTimelineController.getByEscrowId.bind(escrowTimelineController),
+  '/contract/:contractId',
+  verificationRateLimit,
+  escrowController.getByContract.bind(escrowController),
 );
-
-router.get('/:escrowId/verification', escrowController.getVerification.bind(escrowController));
-router.post('/:escrowId/proof/public-link', createEscrowPublicProofLink);
+router.get(
+  '/:escrowId/verification',
+  verificationRateLimit,
+  escrowController.getVerification.bind(escrowController),
+);
 router.post('/sync', escrowController.sync.bind(escrowController));
 router.post('/release', escrowController.release.bind(escrowController));
 
