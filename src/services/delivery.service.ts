@@ -1,8 +1,9 @@
 import { Types, SortOrder } from 'mongoose';
 import { Asset, validateAsset } from './currencyService';
 import httpStatus from 'http-status-codes';
-import Delivery, { IDelivery, DeliveryStatus, ILocation, IPackage } from '../models/Delivery';
+import Delivery, { DeliveryStatus, IDelivery, ILocation, IPackage } from '../models/Delivery';
 import Escrow, { EscrowStatus } from '../models/Escrow';
+import AuditLog from '../models/AuditLog';
 import { AppError } from '../utils/AppError';
 import logger from '../config/logger';
 import { deliveryRepository } from '../repositories/DeliveryRepository';
@@ -98,6 +99,16 @@ export interface AssignDriverInput {
   deliveryId: string;
   /** The driver identifier to assign. */
   driverId: string;
+}
+
+/** Optional controls for {@link DeliveryService.updateStatus}. */
+export interface UpdateStatusOptions {
+  /** Bypass the completion proof gate (admin role + reason required). */
+  adminOverride?: boolean;
+  /** Mandatory human-readable audit reason when `adminOverride` is true. */
+  overrideReason?: string;
+  /** Authenticated caller's role used to authorize admin overrides. */
+  actorRole?: string;
 }
 
 /**
@@ -477,7 +488,7 @@ export class DeliveryService {
   async updateStatus(
     id: string,
     nextStatus: DeliveryStatus,
-    actor: StatusTransitionActor = { type: 'system' },
+    actor: IMilestoneActor = { type: 'system' },
     options: UpdateStatusOptions = {},
   ): Promise<IDelivery> {
     if (!Types.ObjectId.isValid(id)) {
@@ -504,14 +515,35 @@ export class DeliveryService {
       );
     }
 
-    // Fields stamped atomically with the transition (completion proof /
-    // override record, issue #381).
-    let transitionStamp: Record<string, unknown> | undefined;
+    let overrideApplied: { adminId: string; reason: string; overriddenAt: Date } | undefined;
 
     if (nextStatus === DeliveryStatus.COMPLETED) {
-      // Proof of delivery must be on record before a delivery can be marked
-      // completed — this is what ultimately unblocks its escrow release.
-      await proofOfDeliveryService.assertProofOfDeliveryExists(id);
+      if (options.adminOverride) {
+        if (options.actorRole !== 'admin') {
+          throw new AppError(
+            'Only administrators can override the completion proof gate.',
+            httpStatus.FORBIDDEN,
+          );
+        }
+        const trimmedReason = options.overrideReason?.trim() ?? '';
+        if (!trimmedReason) {
+          throw new AppError(
+            'An override reason is required when completing a delivery without proof.',
+            httpStatus.BAD_REQUEST,
+          );
+        }
+        overrideApplied = {
+          adminId: actor.id ?? 'admin',
+          reason: trimmedReason,
+          overriddenAt: new Date(),
+        };
+      } else {
+        // Proof of delivery (manual upload, QR handoff, wallet receipt, or
+        // verified bundle attestation) must be on record before a delivery can
+        // be marked completed — this is what unblocks escrow release.
+        await proofOfDeliveryService.assertProofOfDeliveryExists(id);
+      }
+    }
 
       // Completion gate (issue #381): a photo alone is not enough — a
       // verified on-chain handoff proof must exist, unless an
@@ -581,6 +613,38 @@ export class DeliveryService {
       );
     }
 
+    let resultDelivery = updated;
+
+    if (overrideApplied) {
+      const withOverride = await deliveryRepository.updateById(id, {
+        $set: { completionOverride: overrideApplied },
+      });
+      if (withOverride) {
+        resultDelivery = withOverride;
+      } else {
+        resultDelivery.completionOverride = overrideApplied;
+      }
+      await AuditLog.create({
+        action: 'delivery.completion_override',
+        actor: actor.id && Types.ObjectId.isValid(actor.id) ? new Types.ObjectId(actor.id) : null,
+        targetType: 'Delivery',
+        targetId: updated._id,
+        description: `Admin override completed delivery ${id}: ${overrideApplied.reason}`,
+        meta: {
+          deliveryId: id,
+          adminId: overrideApplied.adminId,
+          reason: overrideApplied.reason,
+          fromStatus: current.status,
+          toStatus: nextStatus,
+          overriddenAt: overrideApplied.overriddenAt.toISOString(),
+        },
+      });
+      logger.warn(
+        `[DeliveryService] Completion proof gate overridden — delivery=${id} ` +
+          `admin=${overrideApplied.adminId} reason="${overrideApplied.reason}"`,
+      );
+    }
+
     logger.info(
       `[DeliveryService] Status transition — delivery=${id} ` +
         `${current.status} -> ${nextStatus}`,
@@ -589,12 +653,18 @@ export class DeliveryService {
     // Fire-and-forget by design: notification/webhook failures are recorded
     // inside their own services and must not roll back a committed transition.
     await this.emitMilestone(
-      updated,
-      { name: MILESTONE_BY_STATUS[nextStatus], fromStatus: current.status },
+      resultDelivery,
+      {
+        name: MILESTONE_BY_STATUS[nextStatus],
+        fromStatus: current.status,
+        ...(overrideApplied
+          ? { payload: { adminOverride: true, reason: overrideApplied.reason } }
+          : {}),
+      },
       actor,
     );
 
-    return updated;
+    return resultDelivery;
   }
 
   /**

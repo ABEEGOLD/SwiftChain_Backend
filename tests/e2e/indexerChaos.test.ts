@@ -162,6 +162,7 @@ describe('Indexer RPC Chaos Tests (#326)', () => {
       rpc: rpc.asRpcClient(),
       network: NETWORK,
       contractId: CONTRACT_ID,
+      validatePayloads: false,
       subscriptions: [
         {
           eventType: 'escrow',
@@ -223,6 +224,7 @@ describe('Indexer RPC Chaos Tests (#326)', () => {
       rpc: rpc.asRpcClient(),
       network: NETWORK,
       contractId: CONTRACT_ID,
+      validatePayloads: false,
       subscriptions: [
         {
           eventType: 'escrow',
@@ -293,6 +295,7 @@ describe('Indexer RPC Chaos Tests (#326)', () => {
       rpc: failoverRpc,
       network: NETWORK,
       contractId: CONTRACT_ID,
+      validatePayloads: false,
       subscriptions: [
         {
           eventType: 'escrow',

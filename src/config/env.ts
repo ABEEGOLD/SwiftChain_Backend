@@ -346,18 +346,15 @@ interface EnvConfig {
   POD_SHARE_TTL_SECONDS: number;
   POD_SHARE_MAX_LINKS_PER_DELIVERY: number;
 
-  // ── Escrow proof export ────────────────────────────────────────────────────
-  /** HMAC secret signing escrow proof attestations. Min 16 chars. */
-  ESCROW_PROOF_ATTESTATION_SECRET: string;
-  /** Max proof exports per actor per window. Default: 20 */
-  ESCROW_PROOF_EXPORT_RATE_LIMIT_MAX: number;
-  /** Proof-export rate-limit window (ms). Default: 900000 */
-  ESCROW_PROOF_EXPORT_RATE_LIMIT_WINDOW_MS: number;
-  // ── Escrow release pre-approval ────────────────────────────────────────────
-  /** HMAC key the release pre-approval token is signed with. */
-  ESCROW_PREAPPROVAL_SECRET: string;
-  /** Lifetime (s) of a release pre-approval token. Default: 300 */
-  ESCROW_PREAPPROVAL_TTL_SECONDS: number;
+  // ── Recipient wallet receipt confirmation ──────────────────────────────────
+  /** Seconds a recipient-signed receipt timestamp remains valid. Default: 900 */
+  RECEIPT_SIGNATURE_TTL_SECONDS: number;
+  /** Future clock-skew tolerance (s) for recipient-signed timestamps. Default: 30 */
+  RECEIPT_SIGNATURE_MAX_FUTURE_SKEW_SECONDS: number;
+
+  // ── Evidence bundle attestation ────────────────────────────────────────────
+  /** Maximum proof items allowed in a single attestation bundle. Default: 50 */
+  BUNDLE_MAX_ITEMS: number;
 
   // ── Admin dashboard ──────────────────────────────────────────────────────
   /** TTL (s) of the Redis cache for aggregated admin dashboard metrics. Default: 60 */
@@ -723,17 +720,14 @@ const envSchema = z.object({
   POD_SHARE_TTL_SECONDS: numeric(z.coerce.number().int().min(60).max(86400).default(3600)),
   POD_SHARE_MAX_LINKS_PER_DELIVERY: numeric(z.coerce.number().int().min(1).max(100).default(5)),
 
-  // ── Escrow proof export ────────────────────────────────────────────────────
-  ESCROW_PROOF_ATTESTATION_SECRET: z.string().trim().min(16).default('change_me_in_prod_change_me'),
-  ESCROW_PROOF_EXPORT_RATE_LIMIT_MAX: numeric(
-    z.coerce.number().int().min(1).max(10000).default(20),
+  // ── Recipient wallet receipt confirmation ──────────────────────────────────
+  RECEIPT_SIGNATURE_TTL_SECONDS: numeric(z.coerce.number().int().min(60).max(86400).default(900)),
+  RECEIPT_SIGNATURE_MAX_FUTURE_SKEW_SECONDS: numeric(
+    z.coerce.number().int().min(0).max(300).default(30),
   ),
-  ESCROW_PROOF_EXPORT_RATE_LIMIT_WINDOW_MS: numeric(
-    z.coerce.number().int().min(1000).max(86400000).default(900000),
-  ),
-  // ── Escrow release pre-approval ────────────────────────────────────────────
-  ESCROW_PREAPPROVAL_SECRET: z.string().trim().min(16).default('change_me_in_prod_change_me'),
-  ESCROW_PREAPPROVAL_TTL_SECONDS: numeric(z.coerce.number().int().min(30).max(3600).default(300)),
+
+  // ── Evidence bundle attestation ────────────────────────────────────────────
+  BUNDLE_MAX_ITEMS: numeric(z.coerce.number().int().min(1).max(500).default(50)),
 
   // ── Admin dashboard ──────────────────────────────────────────────────────
   /** TTL (s) of the Redis cache for aggregated admin dashboard metrics. Default: 60 */

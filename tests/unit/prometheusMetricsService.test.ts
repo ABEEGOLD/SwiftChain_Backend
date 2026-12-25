@@ -53,6 +53,13 @@ jest.mock('../../src/services/monitorService', () => ({
   }),
 }));
 
+jest.mock('../../src/models/AuditLog', () => ({
+  __esModule: true,
+  default: {
+    find: jest.fn(),
+  },
+}));
+
 import prometheusMetricsService from '../../src/services/prometheusMetricsService';
 import mongoose from 'mongoose';
 import { redisClient } from '../../src/config/redis';

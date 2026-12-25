@@ -54,6 +54,8 @@ export interface IDelivery extends Document {
    */
   completionOverride?: ICompletionOverride;
   proofShareCount?: number;
+  recipientReceipt?: IRecipientReceipt;
+  bundleAttestation?: IBundleAttestationRef;
   handoffTokenHash?: string;
   handoffTokenExpiresAt?: Date;
   handoffTokenRegeneratedAt?: Date;
@@ -62,8 +64,11 @@ export interface IDelivery extends Document {
   /** Reason recorded for the most recent handoff QR (re)issuance (#380). */
   handoffTokenLastRegenerationReason?: string;
   handoffTokenUsedAt?: Date;
-  /** Backend-orchestrated on-chain completion state (issue #373). */
-  onChainCompletion?: IOnChainCompletion;
+  handoffVerifiedAt?: Date;
+  handoffVerifiedTxHash?: string;
+  handoffProofHash?: string;
+  handoffVerifiedBy?: string;
+  completionOverride?: ICompletionOverride;
   isDeleted?: boolean;
   deletedAt?: Date | null;
   deletedBy?: string;
@@ -199,6 +204,47 @@ export interface ICompletionOverride {
   at: Date;
 }
 
+/** Signature encoding accepted when verifying Stellar wallet messages. */
+export type ReceiptSignatureEncoding = 'raw' | 'sep53';
+
+/** Status of binding an off-chain proof record onto the Soroban contract. */
+export type OnChainAttestationStatus = 'pending' | 'submitted' | 'skipped' | 'failed';
+
+/** Cryptographically signed receipt confirmation produced by a recipient's Stellar wallet. */
+export interface IRecipientReceipt {
+  publicKey: string;
+  message: string;
+  signature: string;
+  encoding: ReceiptSignatureEncoding;
+  timestamp: Date;
+  verifiedAt: Date;
+  receiptHash: string;
+  onChainStatus: OnChainAttestationStatus;
+  onChainTxHash?: string;
+  onChainLedger?: number;
+  onChainError?: string;
+}
+
+/** Summary reference stamped onto pooled deliveries when attested as part of a bundle. */
+export interface IBundleAttestationRef {
+  bundleId: string;
+  poolId?: string;
+  bundleHash: string;
+  itemCount: number;
+  attestedAt: Date;
+  verified: boolean;
+  onChainStatus: OnChainAttestationStatus;
+  onChainTxHash?: string;
+  onChainLedger?: number;
+}
+
+/** Audit metadata stamped onto a delivery completed via admin proof-gate override. */
+export interface ICompletionOverride {
+  adminId: string;
+  reason: string;
+  overriddenAt: Date;
+}
+
 const DeliverySchema = new Schema<IDelivery>(
   {
     deliveryId: { type: String, unique: true, sparse: true },
@@ -242,28 +288,19 @@ const DeliverySchema = new Schema<IDelivery>(
     onChainHandoffProof: { type: Schema.Types.Mixed },
     completionOverride: { type: Schema.Types.Mixed },
     proofShareCount: { type: Number, default: 0, min: 0 },
+    recipientReceipt: { type: Schema.Types.Mixed },
+    bundleAttestation: { type: Schema.Types.Mixed },
     handoffTokenHash: { type: String, select: false },
     handoffTokenExpiresAt: { type: Date, select: false },
     handoffTokenRegeneratedAt: { type: Date, select: false },
     handoffTokenRegenerationCount: { type: Number, default: 0, select: false },
     handoffTokenLastRegenerationReason: { type: String, select: false },
     handoffTokenUsedAt: { type: Date, select: false },
-    onChainCompletion: {
-      type: new Schema<IOnChainCompletion>(
-        {
-          status: { type: String, enum: ['pending', 'completed', 'dlq'], required: true },
-          transactionHash: { type: String, trim: true },
-          ledger: { type: Number },
-          attempts: { type: Number },
-          claimedAt: { type: Date },
-          completedAt: { type: Date },
-          lastError: { type: String },
-          dlqEntryId: { type: String },
-        },
-        { _id: false },
-      ),
-      default: undefined,
-    },
+    handoffVerifiedAt: { type: Date },
+    handoffVerifiedTxHash: { type: String },
+    handoffProofHash: { type: String },
+    handoffVerifiedBy: { type: String },
+    completionOverride: { type: Schema.Types.Mixed },
     isDeleted: { type: Boolean, default: false },
     deletedAt: { type: Date, default: null },
     deletedBy: { type: String },

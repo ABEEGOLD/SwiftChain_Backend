@@ -127,11 +127,13 @@ const annotatedRouteFiles = [
   'escrow.routes',
   'escrowAdminRoutes',
   'escrowIndexer.routes',
+  'handoffRoutes',
   'indexer.routes',
   'handoffRoutes',
   'healthRoutes',
   'metricsRoutes',
   'onboardingRoutes',
+  'proofOfDeliveryRoutes',
   'socketMetricsRoutes',
   'transactionRoutes',
 ];

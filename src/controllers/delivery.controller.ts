@@ -9,6 +9,8 @@ import {
 // ETA lookups live in the dedicated delivery service; aliased so the two
 // service modules can be imported side by side.
 import { deliveryService as deliveryEtaService } from '../services/deliveryService';
+import { receiptConfirmationService } from '../services/receiptConfirmationService';
+import { bundleAttestationService } from '../services/bundleAttestationService';
 import { sendSuccess, sendError } from '../utils/responseWrapper';
 import { resolveQueryOptions, buildPaginationMeta } from '../middlewares/queryMiddleware';
 
@@ -228,6 +230,114 @@ export class DeliveryController {
           // token NOT returned in response (security)
         },
         'QR code generated successfully',
+        httpStatus.OK,
+      );
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
+   * GET /api/v1/deliveries/:id/receipt/challenge
+   *
+   * Returns a canonical receipt-confirmation message and timestamp for the
+   * recipient to sign with their Stellar wallet (Freighter / SEP-53 or raw Ed25519).
+   */
+  async getReceiptChallenge(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const challenge = await receiptConfirmationService.createReceiptChallenge(req.params.id);
+      sendSuccess(res, challenge, 'Receipt confirmation challenge created', httpStatus.OK);
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
+   * POST /api/v1/deliveries/:id/receipt/confirm
+   *
+   * Verifies a recipient's Stellar wallet signature over a delivery receipt
+   * confirmation, persists the signed receipt onto the delivery, optionally
+   * submits an on-chain attestation, and enables completion gating.
+   */
+  async confirmReceipt(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const actorId = (req as AuthenticatedRequest).user?.id;
+      const result = await receiptConfirmationService.confirmReceipt({
+        deliveryId: req.params.id,
+        publicKey: req.body.publicKey,
+        timestamp: req.body.timestamp,
+        signature: req.body.signature,
+        message: req.body.message,
+        submitOnChain: req.body.submitOnChain,
+        actorId,
+      });
+
+      sendSuccess(
+        res,
+        {
+          deliveryId: String(result.delivery._id),
+          status: result.delivery.status,
+          receipt: result.receipt,
+        },
+        'Receipt confirmed successfully',
+        httpStatus.OK,
+      );
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
+   * POST /api/v1/deliveries/bundles/attest
+   *
+   * Attests an ordered bundle of proof items for pooled or batch deliveries
+   * in a single on-chain transaction.
+   */
+  async attestBundle(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const attestedBy = (req as AuthenticatedRequest).user?.id;
+      const bundle = await bundleAttestationService.attestBundle({
+        poolId: req.body.poolId,
+        deliveryIds: req.body.deliveryIds,
+        items: req.body.items,
+        metadata: req.body.metadata,
+        submitOnChain: req.body.submitOnChain,
+        attestedBy,
+      });
+
+      sendSuccess(res, bundle, 'Evidence bundle attested successfully', httpStatus.CREATED);
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
+   * GET /api/v1/deliveries/bundles/:bundleId
+   *
+   * Retrieves a persisted evidence bundle attestation.
+   */
+  async getBundle(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const bundle = await bundleAttestationService.getBundleById(req.params.bundleId);
+      sendSuccess(res, bundle, 'Evidence bundle retrieved successfully', httpStatus.OK);
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
+   * GET /api/v1/deliveries/bundles/:bundleId/verify
+   *
+   * Verifies bundle hash integrity, item ordering, signature authenticity, and
+   * returns per-item verification status.
+   */
+  async verifyBundle(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const verification = await bundleAttestationService.verifyBundle(req.params.bundleId);
+      sendSuccess(
+        res,
+        verification,
+        verification.valid ? 'Evidence bundle verified' : 'Evidence bundle verification failed',
         httpStatus.OK,
       );
     } catch (error) {

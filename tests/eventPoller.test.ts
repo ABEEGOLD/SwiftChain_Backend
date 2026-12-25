@@ -141,6 +141,7 @@ const createPoller = (
     rpc,
     network: NETWORK,
     contractId: CONTRACT_ID,
+    validatePayloads: false,
     subscriptions: [subscriptionFor(handle)],
     intervalMs: 60_000,
     jitterRatio,

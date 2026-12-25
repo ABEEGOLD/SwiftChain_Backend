@@ -112,10 +112,18 @@ export const deliveryStatusUpdatedPayloadSchema = z.object({
   status: z.enum(deliveryStatusValues),
 });
 
+export const handoffVerifiedPayloadSchema = z.object({
+  delivery_id: nonEmptyString,
+  verified_at: nonNegativeNumber.optional(),
+  proof_hash: nonEmptyString.optional(),
+  recipient: nonEmptyString.optional(),
+});
+
 export type ValidatedDeliveryCreatedPayload = z.infer<typeof deliveryCreatedPayloadSchema>;
 export type ValidatedDeliveryStatusUpdatedPayload = z.infer<
   typeof deliveryStatusUpdatedPayloadSchema
 >;
+export type ValidatedHandoffVerifiedPayload = z.infer<typeof handoffVerifiedPayloadSchema>;
 
 // ─── Dispute family schemas ────────────────────────────────────────────────────
 
@@ -157,6 +165,7 @@ export const eventPayloadSchemas: Record<EventFamily, Record<string, z.ZodTypeAn
   delivery: {
     delivery_created: deliveryCreatedPayloadSchema,
     delivery_status_updated: deliveryStatusUpdatedPayloadSchema,
+    handoff_verified: handoffVerifiedPayloadSchema,
   },
   dispute: {
     dispute_opened: disputeOpenedPayloadSchema,
@@ -267,6 +276,15 @@ function extractSorobanEventPayload(
   }
 
   if (eventType === 'delivery') {
+    if (topic === 'handoff_verified') {
+      return {
+        delivery_id: decodeTopicAt(1) ?? data.delivery_id,
+        verified_at: data.verified_at,
+        proof_hash: data.proof_hash,
+        recipient: data.recipient,
+      };
+    }
+
     return {
       delivery_id: data.delivery_id ?? decodeTopicStringAt(1),
       contract_id: data.contract_id,

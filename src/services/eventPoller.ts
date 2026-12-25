@@ -46,7 +46,6 @@ import { computeEventHashFromRpcEvent } from '../utils/eventHash';
 import { handleEscrowFundedEvent } from '../indexer/escrowHandlers';
 import { eventCorrelationService, extractEntityFromRpcEvent } from './eventCorrelationService';
 import prometheusMetricsService from './prometheusMetricsService';
-import { eventCorrelationService, extractEntityFromRpcEvent } from './eventCorrelationService';
 import { eventFeedService } from './eventFeedService';
 import prometheusMetricsService from './prometheusMetricsService';
 import type { SorobanGetEventsRequest } from './providers/sorobanRpcClient';
@@ -803,6 +802,16 @@ export class EventPoller implements EventReplayer {
           transactionHash,
         });
         outcomes.push('failed');
+        continue;
+      }
+
+      if (record.status !== 'pending') {
+        indexerLog('debug', '[EventPoller] Duplicate event skipped', context, {
+          topic,
+          transactionHash,
+          recordedStatus: record.status,
+        });
+        outcomes.push('duplicates');
         continue;
       }
 

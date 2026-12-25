@@ -57,7 +57,7 @@ export const updateDeliveryStatus = async (
       return next(new AppError('Invalid status value', 400));
     }
 
-    const user = (req as Request & { user?: { _id?: unknown; id?: unknown; role?: unknown } }).user;
+    const user = (req as Request & { user?: { _id?: unknown; id?: unknown; role?: string } }).user;
     const userId = user?._id ?? user?.id;
     const actor = userId
       ? {
@@ -68,17 +68,14 @@ export const updateDeliveryStatus = async (
         }
       : { type: 'system' as const };
 
-    // Documented override path (issue #381): completing without a verified
-    // on-chain handoff proof requires an admin/enterprise caller passing
-    // `overrideReason`; the service stamps it on the delivery and
-    // audit-logs it. Any other caller/reason combination is rejected there.
-    const rawOverrideReason = req.body?.overrideReason ?? req.body?.completionOverrideReason;
-    if (rawOverrideReason !== undefined && typeof rawOverrideReason !== 'string') {
-      return next(new AppError('overrideReason must be a string', 400));
-    }
+    const adminOverride = req.body?.adminOverride === true;
+    const overrideReason =
+      typeof req.body?.overrideReason === 'string' ? req.body.overrideReason : undefined;
 
     const delivery = await deliveryService.updateStatus(id, nextStatus as DeliveryStatus, actor, {
-      overrideReason: rawOverrideReason,
+      adminOverride,
+      overrideReason,
+      actorRole: user?.role,
     });
 
     sendSuccess(res, delivery, 'Delivery status updated successfully');

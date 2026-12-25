@@ -396,18 +396,11 @@ export class SorobanEscrowBalanceReader implements EscrowBalanceReader {
   }): Promise<bigint> {
     const { escrowContractId, asset } = input;
 
-    if (!asset.sacContractId) {
-      throw new AppError(
-        `No Stellar Asset Contract id is available for ${asset.code || 'unknown asset'}`,
-        StatusCodes.UNPROCESSABLE_ENTITY,
-      );
-    }
-    if (!StrKey.isValidContract(escrowContractId)) {
-      throw new AppError(
-        'Escrow contract id must be a valid Soroban contract address',
-        StatusCodes.UNPROCESSABLE_ENTITY,
-      );
-    }
+  private async getForEscrow(
+    escrow: IEscrow,
+    requester: EscrowVerificationRequester,
+  ): Promise<EscrowVerificationResponse> {
+    await this.assertAccess(escrow, requester);
 
     let ledgerKey: xdr.LedgerKey;
     try {
