@@ -12,12 +12,15 @@ import {
   runReconciliation,
 } from '../controllers/escrowReconciliationController';
 import { UserRole } from '../interfaces/IUser';
+import { listEscrowsByVerificationSchema } from '../controllers/escrowProofController';
 
 /** Admin escrow review/resolution. Mounted at /api/v1/admin/escrows by the root router. */
 const router = Router();
 
 router.use(authenticate);
 router.use(requireRole(UserRole.ADMIN));
+
+router.get('/verification-schemas', listEscrowsByVerificationSchema);
 
 /**
  * @openapi

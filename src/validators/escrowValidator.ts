@@ -20,6 +20,24 @@ export const escrowByDeliveryParamsSchema = z.object({
 export type EscrowByDeliveryParams = z.infer<typeof escrowByDeliveryParamsSchema>;
 
 /**
+ * Path params for `GET /api/v1/escrow/:id/attestation`.
+ *
+ * `id` is a MongoDB ObjectId or a Soroban contract id (`C...`). The service
+ * layer resolves it against the database and returns a 404 when no escrow
+ * matches.
+ */
+export const escrowAttestationParamsSchema = z.object({
+  id: z
+    .string()
+    .trim()
+    .min(1, 'escrow id is required')
+    .max(128, 'escrow id cannot exceed 128 characters')
+    .regex(/^[A-Za-z0-9_-]+$/, 'escrow id contains invalid characters'),
+});
+
+export type EscrowAttestationParams = z.infer<typeof escrowAttestationParamsSchema>;
+
+/**
  * Request body for `POST /api/v1/escrow/fund`.
  *
  * Represents the payload a client submits to record an on-chain

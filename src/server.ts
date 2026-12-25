@@ -20,6 +20,7 @@ import { startEventLogRetryJob, stopEventLogRetryJob } from './jobs/eventLogRetr
 import { startEventPoller, stopEventPoller } from './services/eventPoller';
 import { startContractAbiMonitor, stopContractAbiMonitor } from './services/contractAbiService';
 import { initializeRedis, disconnectRedis } from './config/redis';
+import { startEventDedupPruneJob, stopEventDedupPruneJob } from './jobs/eventDedupPruneJob';
 
 const PORT = env.PORT;
 
@@ -61,6 +62,7 @@ if (env.NODE_ENV !== 'test') {
   startContractAbiMonitor();
   startEventPoller();
   startEventLogRetryJob();
+  startEventDedupPruneJob();
 }
 
 const gracefulShutdown = (): void => {
@@ -73,6 +75,7 @@ const gracefulShutdown = (): void => {
   stopWebhookRetryJob();
   stopAutoAssignmentJob();
   stopDriverRatingJob();
+  stopEventDedupPruneJob();
 
   // Disconnect Redis
   disconnectRedis().catch((error) => logger.error('Error disconnecting Redis:', error));

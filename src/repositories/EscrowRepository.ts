@@ -1,5 +1,10 @@
 import { Types } from 'mongoose';
-import Escrow, { EscrowStatus, IEscrow, IEscrowTransaction } from '../models/Escrow';
+import Escrow, {
+  EscrowStatus,
+  IEscrow,
+  IEscrowBalanceVerification,
+  IEscrowTransaction,
+} from '../models/Escrow';
 import { BaseRepository } from './BaseRepository';
 import { ReadOptions, WriteOptions } from './types';
 
@@ -90,6 +95,41 @@ export class EscrowRepository extends BaseRepository<IEscrow> {
     return this.find({ status }, options);
   }
 
+  async findBySchemaVersion(
+    schemaVersion: string,
+    options?: ReadOptions<IEscrow>,
+  ): Promise<IEscrow[]> {
+    return this.find({ schemaVersion }, options);
+  }
+
+  async findNeedingReverification(options?: ReadOptions<IEscrow>): Promise<IEscrow[]> {
+    return this.find({ needsReverify: true }, options);
+  }
+
+  async stampVerificationVersion(
+    id: string,
+    schemaVersion: string,
+    abiVersion: string,
+    verifiedAt: Date,
+  ): Promise<IEscrow | null> {
+    return this.updateById(id, {
+      $set: {
+        schemaVersion,
+        abiVersion,
+        lastVerifiedAt: verifiedAt,
+        needsReverify: false,
+      },
+    });
+  }
+
+  async flagAbiVersionMismatch(activeAbiVersion: string): Promise<number> {
+    const result = await this.model.updateMany(
+      { abiVersion: { $exists: true, $ne: activeAbiVersion } },
+      { $set: { needsReverify: true } },
+    );
+    return result.modifiedCount;
+  }
+
   /**
    * Whether a transaction hash has already been recorded on any escrow.
    *
@@ -137,6 +177,9 @@ export class EscrowRepository extends BaseRepository<IEscrow> {
     return this.updateOne({ _id: id, status: { $in: expectedFrom } }, { $set: set }, options);
   }
 
+  private identifierFilter(identifier: string): { _id?: string; contractId?: string } {
+    return this.isValidId(identifier) ? { _id: identifier } : { contractId: identifier };
+  }
 }
 
 export const escrowRepository = new EscrowRepository();

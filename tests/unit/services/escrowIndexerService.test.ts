@@ -16,6 +16,7 @@ import { MongoMemoryServer } from 'mongodb-memory-server';
 import { StrKey } from '@stellar/stellar-sdk';
 
 import { EscrowIndexerService } from '../../../src/services/escrowIndexerService';
+import { escrowRepository } from '../../../src/repositories/EscrowRepository';
 import Escrow, { EscrowStatus, IEscrow, IEscrowTransaction } from '../../../src/models/Escrow';
 import {
   EscrowResolutionEventType,
@@ -147,6 +148,7 @@ describe('EscrowIndexerService', () => {
     service = new EscrowIndexerService();
     infoSpy = jest.spyOn(logger, 'info').mockImplementation(() => logger);
     warnSpy = jest.spyOn(logger, 'warn').mockImplementation(() => logger);
+    jest.spyOn(logger, 'error').mockImplementation(() => logger);
   });
 
   afterEach(async () => {
@@ -347,7 +349,7 @@ describe('EscrowIndexerService', () => {
     it('propagates database errors to the caller', async () => {
       const escrow = await seedEscrow();
       const dbError = new Error('MongoNetworkError: connection reset');
-      jest.spyOn(Escrow, 'findOneAndUpdate').mockRejectedValueOnce(dbError as never);
+      jest.spyOn(escrowRepository, 'recordIndexedResolution').mockRejectedValueOnce(dbError);
 
       await expect(c.run(service, buildEvent(c.type, escrow))).rejects.toBe(dbError);
       expect((await reload(escrow)).status).toBe(EscrowStatus.LOCKED);

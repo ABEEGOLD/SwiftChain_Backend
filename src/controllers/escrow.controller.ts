@@ -1,6 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import httpStatus from 'http-status-codes';
 import { escrowService } from '../services/escrow.service';
+import { attestationService } from '../services/attestationService';
 import { syncEscrowFundedEvents } from '../indexer/escrowHandlers';
 import { AppError } from '../utils/AppError';
 import { sendSuccess } from '../utils/responseWrapper';
@@ -27,6 +28,20 @@ function getRequester(req: Request): EscrowVerificationRequester {
  * operators (or a scheduled job) trigger a poll of the RPC node for new
  * `escrow_funded` events on demand.
  */
+function requestAuditContext(req: Request, isPublic = false): VerificationAuditContext {
+  const user = (req as Request & { user?: IUser }).user;
+  const authorization = req.headers.authorization;
+  const token =
+    typeof authorization === 'string' ? authorization.replace(/^Bearer\s+/i, '').trim() : null;
+  return {
+    actorId: isPublic ? null : user?._id?.toString() ?? null,
+    actorToken: token && token.length > 0 ? token : null,
+    ip: req.ip ?? null,
+    userAgent: req.get('user-agent') ?? null,
+    public: isPublic,
+  };
+}
+
 export class EscrowController {
   async getByDelivery(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
@@ -59,6 +74,30 @@ export class EscrowController {
         getRequester(req),
       );
       sendSuccess(res, verification, 'Escrow verification retrieved successfully', httpStatus.OK);
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
+   * Return a signed, tamper-evident snapshot of the escrow's persisted status.
+   *
+   * The response is the canonical attestation envelope
+   * `{ payload, digest, signature, algorithm, publicKeyFingerprint }`; callers
+   * can verify it independently with the exported verification helper or by
+   * recomputing the documented canonical digest.
+   *
+   * @route GET /api/v1/escrow/:id/attestation
+   */
+  async getAttestation(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const attestation = await attestationService.getEscrowStatusAttestation(req.params.id);
+      sendSuccess(
+        res,
+        attestation,
+        'Escrow status attestation generated successfully',
+        httpStatus.OK,
+      );
     } catch (error) {
       next(error);
     }
