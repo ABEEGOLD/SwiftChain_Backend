@@ -20,7 +20,7 @@ import Escrow, { EscrowStatus, IEscrow } from '../src/models/Escrow';
 import Delivery, { DeliveryStatus, IDelivery } from '../src/models/Delivery';
 import { IUser, UserRole, UserStatus } from '../src/interfaces/IUser';
 import { escrowService } from '../src/services/escrow.service';
-import { escrowVerificationService } from '../src/services/escrowVerificationService';
+import { escrowVerificationService } from '../src/services/escrowStatusVerificationService';
 import { serializeEscrowVerificationResponse } from '../src/interfaces/escrowVerification';
 import type { EscrowVerificationResponse } from '../src/interfaces/escrowVerification';
 
@@ -56,6 +56,7 @@ jest.mock('../src/config/redis', () => ({
     get: jest.fn(),
     set: jest.fn(),
   },
+  getRedisClient: jest.fn(() => null),
 }));
 
 // ─── Mock Proof of Delivery Service ────────────────────────────────────
@@ -73,7 +74,7 @@ const SETUP_TIMEOUT = 120_000;
 function verificationDto(escrow: IEscrow): EscrowVerificationResponse {
   const verifiedAt = new Date().toISOString();
   return serializeEscrowVerificationResponse({
-    version: '1.0',
+    version: '1.1',
     status: escrow.status,
     stale: false,
     proof: {
@@ -93,6 +94,12 @@ function verificationDto(escrow: IEscrow): EscrowVerificationResponse {
       amount: escrow.amount,
       assetCode: escrow.assetCode,
       assetIssuer: escrow.assetIssuer ?? null,
+      // No Soroban RPC is reachable from the test process, so the honest
+      // comparison outcome is `unavailable` rather than a fabricated match.
+      balanceMatch: 'unavailable',
+      onChainBalance: null,
+      localBalance: null,
+      balanceReason: null,
     },
     attestation: {
       algorithm: 'HMAC-SHA256',
@@ -570,7 +577,7 @@ describe('Escrow Lifecycle E2E Tests', () => {
       expect(res.body.data).toBeDefined();
       expect(res.body.data.status).toBe(EscrowStatus.LOCKED);
       expectCanonicalVerificationResponse(res.body.data);
-      expect(res.body.data.version).toBe('1.0');
+      expect(res.body.data.version).toBe('1.1');
     });
 
     it('returns 400 for invalid deliveryId format', async () => {
@@ -634,7 +641,7 @@ describe('Escrow Lifecycle E2E Tests', () => {
 
       expect(res.status).toBe(200);
       expectCanonicalVerificationResponse(res.body.data);
-      expect(res.body.data.version).toBe('1.0');
+      expect(res.body.data.version).toBe('1.1');
     });
 
     it('returns the canonical DTO from the indexer escrow lookup', async () => {
@@ -647,7 +654,7 @@ describe('Escrow Lifecycle E2E Tests', () => {
 
       expect(res.status).toBe(200);
       expectCanonicalVerificationResponse(res.body.data);
-      expect(res.body.data.version).toBe('1.0');
+      expect(res.body.data.version).toBe('1.1');
     });
 
     it('returns 404 when no escrow exists for the contract ID', async () => {

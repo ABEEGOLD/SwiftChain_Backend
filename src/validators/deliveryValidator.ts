@@ -64,7 +64,8 @@ export const updateDeliverySchema = z
     deliveryFee: z.number().nonnegative().optional(),
     escrowAmount: z.number().nonnegative().optional(),
     notes: z.string().optional(),
-    status: z.enum(['pending', 'assigned', 'in_transit', 'delivered', 'cancelled']).optional(),
+    // No `status` (issue #381): generic update must not bypass the status
+    // state machine / completion proof gate. Use PUT /deliveries/:id/status.
   })
   .refine((data) => Object.keys(data).length > 0, { message: 'Request body must not be empty' });
 

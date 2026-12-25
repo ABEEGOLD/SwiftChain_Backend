@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import authenticate from '../middleware/authenticate';
-import { getHandoffStatus } from '../controllers/handoffController';
+import { getDeliveryHandoffStatus } from '../controllers/handoffController';
 
 const router = Router();
 

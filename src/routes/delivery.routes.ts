@@ -15,7 +15,11 @@ import { UserRole } from '../interfaces/IUser';
 import { estimateFeeSchema } from '../validators/pricingValidator';
 import { pricingController } from '../controllers/pricingController';
 import { buildQueryOptions } from '../middlewares/queryMiddleware';
-import { verifyHandoffQr } from '../controllers/handoffController';
+import {
+  verifyHandoffQr,
+  getHandoffStatus,
+  revokeHandoffToken,
+} from '../controllers/handoffController';
 
 /** Shared query contract for the delivery list endpoints (docs/query-contract.md). */
 const deliveryListQuery = buildQueryOptions({
@@ -441,6 +445,11 @@ router.patch('/:id/restore', deliveryController.restore.bind(deliveryController)
  *       QR encodes a delivery ID and a time-limited HMAC-signed token.
  *
  *       The QR code is only generated if the delivery is in the IN_PROGRESS status.
+ *       Token lifetime is QR_TOKEN_TTL_SECONDS. Regenerating before
+ *       verification atomically invalidates the prior token and is
+ *       audit-logged with its reason; after verification it returns 409.
+ *       Use POST /v1/deliveries/{id}/qrcode/regenerate with { reason } to
+ *       regenerate explicitly.
  *     security:
  *       - bearerAuth: []
  *     parameters:
@@ -483,6 +492,8 @@ router.patch('/:id/restore', deliveryController.restore.bind(deliveryController)
  *         $ref: '#/components/responses/Unauthorized'
  *       404:
  *         $ref: '#/components/responses/NotFound'
+ *       409:
+ *         description: Token already verified, or regenerated concurrently
  */
 router.get(
   '/:id/qrcode',

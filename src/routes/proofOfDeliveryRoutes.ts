@@ -5,6 +5,7 @@ import authenticate from '../middleware/authenticate';
 import {
   uploadProofOfDeliveryHandler,
   getProofOfDeliveryHandler,
+  verifyProofOfDeliveryHandler,
   shareProofOfDeliveryHandler,
   getSharedProofOfDeliveryHandler,
   revokeProofShareLinkHandler,
@@ -69,8 +70,9 @@ router.post('/:id/proof-of-delivery', upload.single('file'), uploadProofOfDelive
 
 /**
  * @route   GET /api/v1/deliveries/:id/proof-of-delivery
- * @desc    Fetch the proof-of-delivery record for a delivery
- * @access  Authenticated
+ * @desc    Fetch the proof-of-delivery record (with handoff confirmation
+ *          and completion attestation) for a delivery
+ * @access  Delivery participants, or an admin
  */
 router.get('/:id/proof-of-delivery', getProofOfDeliveryHandler);
 

@@ -21,7 +21,16 @@ import type {
 } from '../src/services/providers/routingProvider';
 import type { ISorobanRpcClient } from '../src/services/providers/sorobanRpcClient';
 
-jest.mock('axios');
+jest.mock('axios', () => {
+  const mockAxios: any = {
+    get: jest.fn(),
+    post: jest.fn(),
+    create: jest.fn(),
+    interceptors: { request: { use: jest.fn() }, response: { use: jest.fn() } },
+  };
+  mockAxios.create.mockReturnValue(mockAxios);
+  return { __esModule: true, default: mockAxios, ...mockAxios };
+});
 jest.mock('../src/config/logger', () => ({
   info: jest.fn(),
   warn: jest.fn(),

@@ -1,6 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import { StatusCodes } from 'http-status-codes';
 import { proofOfDeliveryService } from '../services/proofOfDeliveryService';
+import { driverHandoffService } from '../services/driverHandoffService';
 import type { IUser } from '../interfaces/IUser';
 import AppError from '../utils/AppError';
 import { sendSuccess } from '../utils/responseWrapper';
@@ -61,7 +62,9 @@ export const uploadProofOfDeliveryHandler = async (
  * GET /api/v1/deliveries/:id/proof-of-delivery
  *
  * Returns the proof-of-delivery record for a delivery, or `null` if none
- * has been uploaded yet.
+ * has been uploaded yet, together with the driver handoff confirmation and
+ * the completion payload/attestation hash it is bound into. Restricted to
+ * the delivery's participants (and admins).
  */
 export const getProofOfDeliveryHandler = async (
   req: Request<{ id: string }>,
@@ -69,10 +72,19 @@ export const getProofOfDeliveryHandler = async (
   next: NextFunction,
 ): Promise<void> => {
   try {
-    const proofOfDelivery = await proofOfDeliveryService.getProofOfDelivery(req.params.id);
+    const currentUser = (req as Request & { user?: IUser }).user;
+    if (!currentUser) {
+      throw new AppError('Authentication required.', StatusCodes.UNAUTHORIZED);
+    }
+    const requester = { id: currentUser._id.toString(), role: currentUser.role };
+    const proofOfDelivery = await proofOfDeliveryService.getProofOfDelivery(
+      req.params.id,
+      requester,
+    );
+    const handoff = await driverHandoffService.getHandoffConfirmation(req.params.id, requester);
     sendSuccess(
       res,
-      { proofOfDelivery },
+      { proofOfDelivery, ...handoff },
       'Proof of delivery retrieved successfully',
       StatusCodes.OK,
     );
@@ -167,6 +179,26 @@ export const revokeProofShareLinkHandler = async (
       role: currentUser.role,
     });
     sendSuccess(res, { revoked: true }, 'Proof share link revoked successfully.', StatusCodes.OK);
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * GET /api/v1/deliveries/:id/proof-of-delivery/verify
+ *
+ * Returns the signed proof-of-delivery payload as persisted, with whether
+ * it verifies untampered, so third parties can check the handoff proof
+ * (and re-verify the Ed25519 signature themselves from the public key).
+ */
+export const verifyProofOfDeliveryHandler = async (
+  req: Request<{ id: string }>,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  try {
+    const verification = await proofOfDeliveryService.verifyProofOfDelivery(req.params.id);
+    sendSuccess(res, { verification }, 'Proof of delivery verification', StatusCodes.OK);
   } catch (error) {
     next(error);
   }

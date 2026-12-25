@@ -12,6 +12,7 @@ import { AppError } from '../utils/AppError';
 import logger from '../config/logger';
 import { withLock } from '../config/redis';
 import { proofOfDeliveryService } from './proofOfDeliveryService';
+import { escrowProofCache } from './escrowProofCache';
 import { sorobanService } from '../blockchain/soroban.service';
 import env from '../config/env';
 import { nowUTC } from '../utils/dateUtils';
@@ -66,12 +67,13 @@ export interface ScanLapsedFundingWindowsResult {
 }
 
 /** Categories of escrows surfaced to admins for review. */
-export type FlaggedEscrowFilter = 'disputed' | 'expired' | 'suspicious';
+export type FlaggedEscrowFilter = 'disputed' | 'expired' | 'suspicious' | 'balance_mismatch';
 
 export const FLAGGED_ESCROW_FILTERS: readonly FlaggedEscrowFilter[] = [
   'disputed',
   'expired',
   'suspicious',
+  'balance_mismatch',
 ];
 
 /** Input for listing escrows flagged for admin review. */
@@ -253,6 +255,14 @@ export class EscrowService {
       });
     }
 
+    // A newer on-chain confirmation landed — drop any cached proof so the
+    // verification endpoint reflects the new transaction/ledger immediately.
+    await escrowProofCache.invalidateIfNewer(String(escrow._id), {
+      ledgerSequence: input.ledger ?? null,
+      transactionHash: input.transactionHash,
+      confirmedAt: new Date(),
+    });
+
     if (delivery.status !== DeliveryStatus.FUNDED) {
       const previousStatus = delivery.status;
       delivery.status = DeliveryStatus.FUNDED;
@@ -398,6 +408,12 @@ export class EscrowService {
 
       await escrow.save();
 
+      await escrowProofCache.invalidateIfNewer(String(escrow._id), {
+        ledgerSequence: ledger ?? null,
+        transactionHash,
+        confirmedAt: new Date(),
+      });
+
       // Update related delivery status to COMPLETED
       const delivery = await Delivery.findById(escrow.delivery);
       if (delivery && delivery.status !== DeliveryStatus.COMPLETED) {
@@ -471,6 +487,9 @@ export class EscrowService {
         },
       },
     );
+
+    // Status changed in bulk — invalidate any cached proof payloads.
+    await Promise.all(idsToFlag.map((id) => escrowProofCache.invalidate(String(id))));
 
     const flaggedEscrows = await Escrow.find({
       _id: { $in: idsToFlag },
@@ -565,6 +584,11 @@ export class EscrowService {
       $or: [{ expiresAt: { $lte: nowUTC() } }, { payerAddress: { $in: [null, ''] } }],
     };
 
+    // Only a confirmed discrepancy is surfaced: an escrow whose contract
+    // could not be read is an operational problem, not a money-state one,
+    // and would otherwise bury the real mismatches (#349).
+    const balanceMismatch: FilterQuery<IEscrow> = { 'balanceVerification.state': 'mismatch' };
+
     switch (type) {
       case 'disputed':
         return disputed;
@@ -572,8 +596,10 @@ export class EscrowService {
         return expired;
       case 'suspicious':
         return suspicious;
+      case 'balance_mismatch':
+        return balanceMismatch;
       default:
-        return { $or: [disputed, expired, suspicious] };
+        return { $or: [disputed, expired, suspicious, balanceMismatch] };
     }
   }
 
@@ -629,6 +655,8 @@ export class EscrowService {
       escrow.resolvedBy = adminId;
       escrow.resolutionNotes = reason;
       await escrow.save();
+
+      await escrowProofCache.invalidate(String(escrow._id));
 
       if (deliveryStatus) {
         await this.applyDeliveryStatus(escrow, deliveryStatus);
@@ -686,6 +714,8 @@ export class EscrowService {
       escrow.resolvedBy = adminId;
       escrow.resolutionNotes = reason;
       await escrow.save();
+
+      await escrowProofCache.invalidate(String(escrow._id));
 
       await this.applyDeliveryStatus(
         escrow,

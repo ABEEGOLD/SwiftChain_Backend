@@ -1,3 +1,4 @@
+import env from '../config/env';
 import EventLog from '../models/EventLog';
 import Delivery from '../models/Delivery';
 import { indexerLog } from '../utils/indexerLog';
@@ -37,7 +38,7 @@ export class IndexerService {
     try {
       const currentLedgerResponse = await this.rpcClient.getLatestLedger();
       const currentLedger = currentLedgerResponse.sequence;
-      const logs = await EventLog.find({}).lean();
+      const logs = await EventLog.find({ network: env.STELLAR_NETWORK }).lean();
       return logs.map((log) => {
         const lastProcessedLedger = Number(log.ledgerSequence ?? 0);
         return {

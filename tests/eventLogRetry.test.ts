@@ -373,11 +373,18 @@ describe('EventLogRetryService — retry lifecycle', () => {
     const { rpc } = createFakeRpc(103, events);
     const entries = [];
     for (const event of events) entries.push(await ingestFailingEvent(event, rpc));
-    // Make the third entry the oldest due one.
-    await EventLog.updateOne(
-      { _id: entries[2]._id },
-      { nextRetryAt: new Date(Date.now() - HOUR_MS) },
-    );
+    const oldestRetryAt = new Date(Date.now() - 3 * HOUR_MS);
+    await Promise.all([
+      EventLog.updateOne(
+        { _id: entries[0]._id },
+        { nextRetryAt: new Date(+oldestRetryAt + HOUR_MS) },
+      ),
+      EventLog.updateOne(
+        { _id: entries[1]._id },
+        { nextRetryAt: new Date(+oldestRetryAt + 2 * HOUR_MS) },
+      ),
+      EventLog.updateOne({ _id: entries[2]._id }, { nextRetryAt: oldestRetryAt }),
+    ]);
     const handle = jest.fn().mockResolvedValue(undefined);
     const service = new EventLogRetryService(() => createPoller(rpc, handle));
 

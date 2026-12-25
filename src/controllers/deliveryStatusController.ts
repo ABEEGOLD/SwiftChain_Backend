@@ -60,7 +60,12 @@ export const updateDeliveryStatus = async (
     const user = (req as Request & { user?: { _id?: unknown; id?: unknown; role?: string } }).user;
     const userId = user?._id ?? user?.id;
     const actor = userId
-      ? { type: 'user' as const, id: String(userId) }
+      ? {
+          type: 'user' as const,
+          id: String(userId),
+          // Role gates the completion proof-gate override (issue #381).
+          role: typeof user?.role === 'string' ? user.role : undefined,
+        }
       : { type: 'system' as const };
 
     const adminOverride = req.body?.adminOverride === true;

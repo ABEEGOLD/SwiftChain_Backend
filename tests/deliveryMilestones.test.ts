@@ -129,7 +129,7 @@ describe('delivery milestone events', () => {
       const delivery = makeDelivery(DeliveryStatus.FUNDED);
       const timestamp = new Date().toISOString();
       const verification = serializeEscrowVerificationResponse({
-        version: '1.0',
+        version: '1.1',
         status: 'locked',
         stale: false,
         proof: { ledger: 42, transactionHash: 'a'.repeat(64), confirmationCount: 2 },
@@ -141,7 +141,15 @@ describe('delivery milestone events', () => {
           refundedAt: null,
           verifiedAt: timestamp,
         },
-        balances: { amount: 10, assetCode: 'XLM', assetIssuer: null },
+        balances: {
+          amount: 10,
+          assetCode: 'XLM',
+          assetIssuer: null,
+          balanceMatch: 'unavailable',
+          onChainBalance: null,
+          localBalance: null,
+          balanceReason: null,
+        },
         attestation: {
           algorithm: 'HMAC-SHA256',
           signature: 'b'.repeat(64),
