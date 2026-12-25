@@ -51,6 +51,7 @@ import { escrowService } from '../services/escrow.service';
 import { escrowTimelineService } from '../services/escrowTimelineService';
 import { escrowVerificationService } from '../services/escrowVerificationService';
 import { escrowLifecycleService } from '../services/escrowLifecycleService';
+import { escrowReleasePreapprovalService } from '../services/escrowReleasePreapprovalService';
 import * as disputeService from '../services/disputeService';
 import * as adminService from '../services/adminService';
 import dashboardService from '../services/dashboardService';
@@ -80,6 +81,7 @@ import { driverRatingController } from '../controllers/driverRatingController';
 import * as fleetController from '../controllers/fleetController';
 import { escrowController } from '../controllers/escrow.controller';
 import { escrowTimelineController } from '../controllers/escrowTimeline.controller';
+import { escrowReleasePreapprovalController } from '../controllers/escrowReleasePreapproval.controller';
 import * as disputeController from '../controllers/disputeController';
 import * as adminController from '../controllers/adminController';
 import dashboardController from '../controllers/dashboardController';
@@ -142,6 +144,7 @@ export function createDIContainer(): AwilixContainer {
     [TOKENS.escrowTimelineService]: asValue(escrowTimelineService),
     [TOKENS.escrowVerificationService]: asValue(escrowVerificationService),
     [TOKENS.escrowLifecycleService]: asValue(escrowLifecycleService),
+    [TOKENS.escrowReleasePreapprovalService]: asValue(escrowReleasePreapprovalService),
     [TOKENS.disputeService]: asValue(disputeService),
     [TOKENS.adminService]: asValue(adminService),
     [TOKENS.dashboardService]: asValue(dashboardService),
@@ -180,6 +183,7 @@ export function createDIContainer(): AwilixContainer {
     [TOKENS.fleetController]: asValue(fleetController),
     [TOKENS.escrowController]: asValue(escrowController),
     [TOKENS.escrowTimelineController]: asValue(escrowTimelineController),
+    [TOKENS.escrowReleasePreapprovalController]: asValue(escrowReleasePreapprovalController),
     [TOKENS.disputeController]: asValue(disputeController),
     [TOKENS.adminController]: asValue(adminController),
     [TOKENS.dashboardController]: asValue(dashboardController),

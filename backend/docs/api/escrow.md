@@ -360,6 +360,108 @@ curl -i -X POST "$API_ORIGIN/api/v1/escrow/release" \
   }'
 ```
 
+### Issue a Release Pre-Approval
+
+```http
+POST /api/v1/escrow/:escrowId/release/preapprove
+```
+
+**Authentication:** bearer JWT, role `driver` or `admin`.
+
+Mints a short-lived, signed pre-approval bound to one escrow and one nonce,
+which the release flow redeems exactly once. Intended to be called after a
+successful QR handoff, so the frontend can trigger the release without
+re-asserting authorization.
+
+`:escrowId` accepts the escrow's MongoDB ObjectId or its Soroban contract id —
+the same identifiers `POST /v1/escrow/release` accepts.
+
+Requires proof of delivery to be on record **and** its HMAC attestation to
+verify. Three independent guards back the token:
+
+1. **Signature** — HMAC-SHA256 over the payload with `ESCROW_PREAPPROVAL_SECRET`,
+   compared in constant time, so the escrow id, nonce and expiry cannot be
+   altered after issue.
+2. **Redis TTL** — the nonce is recorded under a key expiring after
+   `ESCROW_PREAPPROVAL_TTL_SECONDS`, so a token never outlives its window.
+3. **Atomic consumption** — redemption deletes that nonce key, so exactly one
+   of N concurrent redemptions wins and every replay is rejected.
+
+Response (`201`):
+
+```json
+{
+  "success": true,
+  "data": {
+    "token": "WzEsIjY4Mz...LCJhMWIyIiwxNzY2LDE3NjZd.3f91c0...",
+    "nonce": "9f2c4ab1d0e7...",
+    "escrowId": "<ESCROW_MONGODB_OBJECT_ID>",
+    "deliveryId": "<DELIVERY_MONGODB_OBJECT_ID>",
+    "issuedAt": "2026-12-21T10:00:00.000Z",
+    "expiresAt": "2026-12-21T10:05:00.000Z",
+    "expiresInSeconds": 300
+  },
+  "error": null,
+  "message": "Release pre-approval issued successfully"
+}
+```
+
+| Code  | Meaning                                                        |
+| ----- | -------------------------------------------------------------- |
+| `201` | Pre-approval issued.                                            |
+| `401` | Missing or invalid bearer token.                                 |
+| `403` | Caller is not a driver or admin.                                 |
+| `404` | No escrow matches the supplied identifier.                       |
+| `409` | Escrow is not in a releasable state.                             |
+| `422` | Proof of delivery missing, or its attestation failed to verify.  |
+| `503` | Redis unavailable, so single-use could not be guaranteed.        |
+
+A token that cannot be invalidated is worse than no token, so the endpoint
+fails closed with `503` rather than issuing one when Redis is unreachable.
+
+### Redeem a Release Pre-Approval
+
+```http
+POST /api/v1/escrow/release/redeem
+```
+
+**Authentication:** bearer JWT, role `driver` or `admin`.
+
+Request body:
+
+```json
+{
+  "token": "<PRE_APPROVAL_TOKEN>",
+  "transactionHash": "<CONFIRMED_RELEASE_TRANSACTION_HASH>",
+  "ledger": 123789
+}
+```
+
+Consumes the nonce, then delegates to the existing release path.
+
+**Why consumption sits outside the release lock.** `releaseEscrow` already
+serialises on the Redlock resource `escrow:release:<escrowId>`. Redlock is not
+re-entrant, so consuming the nonce *inside* that lock before delegating would
+deadlock. The nonce is instead consumed atomically in Redis first, and the
+release then runs through the existing lock — so a pre-approval redeem and a
+manual release still serialise at exactly the point they always did, with the
+escrow's transaction-hash idempotency check as the final backstop.
+
+The nonce is consumed *before* the release is attempted, so a replay is
+rejected even if the first attempt's release later fails.
+
+| Code  | Meaning                                                   |
+| ----- | --------------------------------------------------------- |
+| `200` | Pre-approval redeemed and escrow released.                 |
+| `400` | Malformed token or missing `transactionHash`.              |
+| `401` | Token is malformed, unsigned, or expired.                  |
+| `403` | Caller is not a driver or admin.                           |
+| `409` | Pre-approval has already been redeemed.                    |
+| `503` | Redis unavailable.                                         |
+
+`401` is returned for every authenticity failure without distinguishing which
+check failed, so the response does not help an attacker probe the format.
+
 ## Indexer Endpoints
 
 The routes below currently have no authentication middleware. Restrict them to
@@ -562,6 +664,12 @@ its own proof check and updates the related delivery to `completed` after a
 successful release; setting a delivery status alone does not release escrow.
 
 ## Runtime Configuration
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `ESCROW_PREAPPROVAL_SECRET` | placeholder | HMAC key the release pre-approval token is signed with. **Must** be overridden in production. |
+| `ESCROW_PREAPPROVAL_TTL_SECONDS` | `300` | Lifetime of a release pre-approval token (30–3600). |
+
 
 Use real environment values from the repository's `.env.example` for the
 database, Redis lock service, Soroban RPC, network passphrase, and escrow
