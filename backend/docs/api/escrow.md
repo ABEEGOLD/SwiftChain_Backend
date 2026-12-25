@@ -360,6 +360,128 @@ curl -i -X POST "$API_ORIGIN/api/v1/escrow/release" \
   }'
 ```
 
+### Get Escrow Activity Timeline
+
+```http
+GET /api/v1/escrow/:escrowId/timeline
+GET /api/v1/escrow/delivery/:deliveryId/timeline
+```
+
+Returns the chronological, proof-bearing history of an escrow: every transition
+(`created`, `funded`, `disputed`, `expired`, `released`, `refunded`,
+`resolved`) with the on-chain evidence that backs it.
+
+`:escrowId` accepts the escrow's MongoDB ObjectId, the id of the delivery it
+secures, or the Soroban contract id holding the funds.
+
+**Query parameters**
+
+| Name     | Type    | Default | Description                                                     |
+| -------- | ------- | ------- | --------------------------------------------------------------- |
+| `limit`  | integer | `25`    | Entries per page (1–100).                                        |
+| `cursor` | string  | —       | Opaque cursor from a previous response's `pagination.nextCursor`.|
+| `order`  | string  | `asc`   | `asc` for chronological, `desc` for most-recent-first.           |
+
+**How the timeline is assembled**
+
+Transitions are aggregated from two independent sources and reconciled:
+
+1. The **event correlation layer** (`EventCorrelation` + `EventLog`) — the
+   authoritative on-chain record, carrying ledger coordinates and the proof
+   payload.
+2. The **escrow transaction history** (`Escrow.transactions[]` and the escrow's
+   lifecycle timestamps) — covers transitions the API recorded before the
+   indexer correlated them, plus admin-side transitions (expiry flagging,
+   resolution) that emit no contract event at all.
+
+Entries are ordered by `(ledgerSequence, eventIndex)` and deduplicated, so a
+transition held by both sources appears exactly once with the strongest
+available proof. `proof.sources` lists which sources contributed, strongest
+first.
+
+`eventIndex` is not persisted on the schema; it is derived from the Soroban
+event id (`"<ledger>-<index>"`) recorded at ingest time, and is `null` for
+events ingested without one.
+
+**Ordering of off-chain transitions.** A transition with no ledger coordinate
+(an admin resolution, for instance) is placed immediately after the on-chain
+event that precedes it in time, so the ordering stays total. `created` is
+always first by definition, even when the escrow row was written after the
+events that reference it — an indexer backfill does exactly that.
+
+**Confirmation counts.** The timeline itself is served from the database. The
+confirmation count additionally needs the current network ledger height from
+Soroban RPC; when that node is unreachable the request still succeeds with
+`proofDegraded: true` and `confirmations: null`, rather than failing.
+
+**Example**
+
+```bash
+curl -s "$BASE_URL/api/v1/escrow/$ESCROW_ID/timeline?limit=3" \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+```json
+{
+  "success": true,
+  "data": {
+    "schemaVersion": "1.0.0",
+    "escrowId": "6b242335035a83dbb65de8b5",
+    "deliveryId": "6b242335035a83dbb65de8b4",
+    "contractId": "CDEMOTIMELINECONTRACT000000000000000000000000000000001",
+    "status": "refunded",
+    "order": "asc",
+    "proofDegraded": false,
+    "items": [
+      {
+        "sequence": 1,
+        "transition": "funded",
+        "occurredAt": "2026-09-01T09:00:00.000Z",
+        "topic": "escrow_funded",
+        "cursor": "MjA1MDAwMDoxOjE",
+        "metadata": {
+          "eventId": "0002050000-0000000001",
+          "ledgerClosedAt": "2026-09-01T09:00:00.000Z"
+        },
+        "proof": {
+          "ledgerSequence": 2050000,
+          "eventIndex": 1,
+          "transactionHash": "a1b2c3fund",
+          "eventHash": "sha256:a1b2c3fund",
+          "eventId": "0002050000-0000000001",
+          "ledgerClosedAt": "2026-09-01T09:00:00.000Z",
+          "confirmations": 50000,
+          "confirmed": true,
+          "latestLedger": 2100000,
+          "sources": ["event-correlation", "escrow-transaction", "escrow-record"]
+        }
+      }
+    ],
+    "pagination": {
+      "limit": 3,
+      "total": 4,
+      "count": 3,
+      "hasMore": true,
+      "nextCursor": "MjA1MDA2MDowOjI"
+    }
+  },
+  "error": null,
+  "message": "Escrow timeline retrieved successfully"
+}
+```
+
+**Status codes**
+
+| Code  | Meaning                                              |
+| ----- | ---------------------------------------------------- |
+| `200` | Timeline returned.                                   |
+| `400` | Malformed identifier, cursor or paging parameter.     |
+| `401` | Missing or invalid bearer token.                     |
+| `404` | No escrow matches the supplied identifier.           |
+
+`schemaVersion` is bumped only on a breaking change to the payload shape, so a
+client can pin a parser without relying on the path version alone.
+
 ## Indexer Endpoints
 
 The routes below currently have no authentication middleware. Restrict them to
@@ -562,6 +684,12 @@ its own proof check and updates the related delivery to `completed` after a
 successful release; setting a delivery status alone does not release escrow.
 
 ## Runtime Configuration
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `ESCROW_PREAPPROVAL_SECRET` | placeholder | HMAC key the release pre-approval token is signed with. **Must** be overridden in production. |
+| `ESCROW_PREAPPROVAL_TTL_SECONDS` | `300` | Lifetime of a release pre-approval token (30–3600). |
+
 
 Use real environment values from the repository's `.env.example` for the
 database, Redis lock service, Soroban RPC, network passphrase, and escrow

@@ -300,6 +300,14 @@ export class EscrowVerificationService {
       );
     }
   }
+
+  private resolveActiveAbiVersion(escrow: IEscrow): string {
+    const snapshot = contractAbiService.getSnapshot();
+    const status = snapshot.contracts.find(
+      (contract) => contract.contractId === escrow.contractId || contract.name === 'escrow',
+    );
+    return status?.currentVersion ?? status?.expectedVersion ?? env.CONTRACT_ABI_EXPECTED_VERSION;
+  }
 }
 
 export const eventProofVerificationService = new EscrowVerificationService();

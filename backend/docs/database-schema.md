@@ -646,7 +646,7 @@ This guarantees at most one active pricing rule.
 
 **Webhook events:**
 
-`delivery.pending`, `delivery.funded`, `delivery.assigned`, `delivery.in_progress`, `delivery.completed`, `delivery.cancelled`.
+`delivery.pending`, `delivery.funded`, `delivery.assigned`, `delivery.in_progress`, `delivery.completed`, `delivery.cancelled`, `escrow.verified`, `escrow.released`.
 
 **Indexes:**
 
@@ -669,6 +669,7 @@ This guarantees at most one active pricing rule.
 * `merchantId: ObjectId -> User`
 * `event`
 * `delivery: ObjectId -> Delivery`
+* `idempotencyKey?`
 * `payload`
 * `status: pending | success | failed | exhausted`
 * `attempts`
@@ -684,6 +685,7 @@ This guarantees at most one active pricing rule.
 * `{ webhook: 1 }`
 * `{ delivery: 1 }`
 * `{ status: 1, nextRetryAt: 1 }`
+* unique sparse `{ idempotencyKey: 1 }`
 
 The retry index supports bounded scans for due webhook attempts.
 
