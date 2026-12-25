@@ -19,6 +19,7 @@ jest.mock('../src/config/redis', () => ({
   withLock: jest
     .fn()
     .mockImplementation(async (_resourceKey: string, fn: () => Promise<unknown>) => fn()),
+  getRedisClient: jest.fn(() => null),
 }));
 
 jest.mock('../src/services/storage.service', () => ({

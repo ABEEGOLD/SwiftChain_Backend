@@ -26,19 +26,22 @@ import uploadRoutes from './uploadRoutes';
 import webhookRoutes from './webhookRoutes';
 import assignmentRoutes from './assignmentRoutes';
 import proofOfDeliveryRoutes from './proofOfDeliveryRoutes';
-import escrowRoutes from './escrow.routes';
+import escrowRoutes, { escrowVerificationRoutes } from './escrow.routes';
 import escrowIndexerRoutes from './escrowIndexer.routes';
 import indexerRoutes from './indexer.routes';
 import indexerStatusRoutes from './indexerRoutes';
 import poolingRoutes from './poolingRoutes';
 import chatRoutes from './chatRoutes';
 import escrowAdminRoutes from './escrowAdminRoutes';
+import escrowProofExportRoutes from './escrowProofExportRoutes';
 import onboardingRoutes from './onboardingRoutes';
 import handoffRoutes from './handoffRoutes';
+import publicEscrowProofRoutes from './publicEscrowProofRoutes';
 
 const router = Router();
 
 router.use('/v1/auth', authRoutes);
+router.use('/v1/public/escrow-proofs', publicEscrowProofRoutes);
 // Registered before the CRUD routes so the literal /bulk path is matched
 // before any /:id parameter route can capture "bulk" as an identifier.
 router.use('/v1/deliveries', bulkDeliveryRoutes);
@@ -70,7 +73,10 @@ router.use('/v1/transactions', transactionRoutes);
 router.use('/v1/uploads', uploadRoutes);
 router.use('/v1/webhooks', webhookRoutes);
 router.use('/v1/onboarding', onboardingRoutes);
+router.use('/v1/escrow', escrowPublicRoutes);
 router.use('/v1/escrow', escrowRoutes);
+// Issue #346 specifies the plural path for escrow verification as well.
+router.use('/v1/escrows', escrowVerificationRoutes);
 router.use('/v1/indexer', escrowIndexerRoutes);
 // Delivery-created contract events are posted by the indexer worker.
 router.use('/v1/indexer', indexerRoutes);

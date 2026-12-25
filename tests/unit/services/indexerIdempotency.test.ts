@@ -144,6 +144,7 @@ const createPoller = (rpc: ISorobanRpcClient, subscriptions: EventSubscription[]
     subscriptions,
     intervalMs: 60_000,
     pageSize: 100,
+    validatePayloads: false,
   });
 
 // ─── Tests ─────────────────────────────────────────────────────────────────────

@@ -18,6 +18,8 @@ import {
   ContractSocketEventName,
   validateContractSocketFrame,
 } from './eventContracts';
+import { topicSubscriptionManager } from './topicSubscriptions';
+import { backpressureManager } from './backpressure';
 
 export { deliveryRoom, DELIVERY_ROOM_PREFIX };
 
@@ -134,6 +136,56 @@ export async function canJoinDeliveryRoom(
 }
 
 /**
+ * Fan out a validated frame to target rooms, applying per-connection topic
+ * filters (#402) and per-connection backpressure (#403) before emission.
+ */
+function fanOutFrameToRooms(
+  io: TypedSocketServer,
+  eventName: ContractSocketEventName,
+  frame: ContractEventFrame | ContractEventUpdatedFrame,
+): void {
+  const targetRooms = frame.deliveryId
+    ? [deliveryRoom(frame.deliveryId), ADMIN_EVENTS_ROOM]
+    : [ADMIN_EVENTS_ROOM];
+
+  const adapterRooms = io.sockets?.adapter?.rooms;
+  const connectedSockets = io.sockets?.sockets;
+
+  if (!adapterRooms || !connectedSockets) {
+    let chain = io.to(targetRooms[0]);
+    for (let i = 1; i < targetRooms.length; i += 1) {
+      chain = chain.to(targetRooms[i]);
+    }
+    chain.emit(eventName, frame as never);
+    return;
+  }
+
+  const recipientSocketIds = new Set<string>();
+  for (const room of targetRooms) {
+    const members = adapterRooms.get(room);
+    if (!members) continue;
+    for (const socketId of members) {
+      recipientSocketIds.add(socketId);
+    }
+  }
+
+  for (const socketId of recipientSocketIds) {
+    if (!topicSubscriptionManager.matchesTopicFilter(socketId, frame)) {
+      continue;
+    }
+
+    const targetSocket = connectedSockets.get(socketId);
+    if (!targetSocket) {
+      continue;
+    }
+
+    backpressureManager.dispatch(socketId, eventName, frame, (ev, payload) => {
+      targetSocket.emit(ev as ContractSocketEventName, payload as never);
+    });
+  }
+}
+
+/**
  * Emit a validated `contract_event` frame to the appropriate delivery room
  * (`delivery:<id>`) and the global admin channel (`admin:events`).
  *
@@ -149,12 +201,7 @@ export function emitContractEventToRooms(
   }
 
   const validFrame = validation.data;
-  if (validFrame.deliveryId) {
-    const room = deliveryRoom(validFrame.deliveryId);
-    io.to(room).to(ADMIN_EVENTS_ROOM).emit(ContractSocketEventName.CONTRACT_EVENT, validFrame);
-  } else {
-    io.to(ADMIN_EVENTS_ROOM).emit(ContractSocketEventName.CONTRACT_EVENT, validFrame);
-  }
+  fanOutFrameToRooms(io, ContractSocketEventName.CONTRACT_EVENT, validFrame);
 
   logger.debug('[DeliveryRooms] Emitted contract_event', {
     eventId: validFrame.eventId,
@@ -202,14 +249,7 @@ export function emitContractEventUpdateToRooms(
   }
 
   const validFrame = validation.data;
-  if (validFrame.deliveryId) {
-    const room = deliveryRoom(validFrame.deliveryId);
-    io.to(room)
-      .to(ADMIN_EVENTS_ROOM)
-      .emit(ContractSocketEventName.CONTRACT_EVENT_UPDATED, validFrame);
-  } else {
-    io.to(ADMIN_EVENTS_ROOM).emit(ContractSocketEventName.CONTRACT_EVENT_UPDATED, validFrame);
-  }
+  fanOutFrameToRooms(io, ContractSocketEventName.CONTRACT_EVENT_UPDATED, validFrame);
 
   logger.debug('[DeliveryRooms] Emitted contract_event_updated', {
     eventId: validFrame.eventId,

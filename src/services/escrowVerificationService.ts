@@ -1,229 +1,315 @@
-import crypto from 'crypto';
-import { StatusCodes } from 'http-status-codes';
-import { EscrowStatus } from '../models/Escrow';
-import type { IEscrow } from '../models/Escrow';
-import {
-  EscrowVerificationResponse,
-  serializeEscrowVerificationResponse,
-  ESCROW_VERIFICATION_RESPONSE_VERSION,
-} from '../interfaces/escrowVerification';
-import { escrowRepository, EscrowRepository } from '../repositories/EscrowRepository';
-import { deliveryRepository, DeliveryRepository } from '../repositories/DeliveryRepository';
-import type { IDelivery } from '../models/Delivery';
-import type { ISorobanRpcClient } from './providers/sorobanRpcClient';
-import { defaultSorobanRpcClient } from './providers/adapters';
+/**
+ * EscrowVerificationService
+ *
+ * Derives a versioned on-chain verification proof for an escrow from the
+ * persisted Escrow transactions, EventLog entries, and EventCorrelation links.
+ * Verified payloads are cached briefly in Redis so the UI can render
+ * "verified on-chain" without repeatedly scanning the event log.
+ */
+
+import { Types, type HydratedDocument } from 'mongoose';
+import httpStatus from 'http-status-codes';
+import Escrow, { EscrowStatus, type IEscrow } from '../models/Escrow';
+import EventLog from '../models/EventLog';
+import EventCorrelation from '../models/EventCorrelation';
+import { getRedisClient } from '../config/redis';
 import env from '../config/env';
-import AppError from '../utils/AppError';
+import logger from '../config/logger';
+import { AppError } from '../utils/AppError';
 
-export interface EscrowVerificationRequester {
-  id: string;
-  role: string;
+/** Version of the verification proof DTO returned to API consumers. */
+export const ESCROW_VERIFICATION_DTO_VERSION = '1.0';
+
+/** Prefix for the Redis proof cache key; bump with the DTO version. */
+export const ESCROW_VERIFICATION_CACHE_PREFIX = 'escrow:verification:v1';
+
+export type EscrowVerificationStatus = 'verified' | 'unverified';
+
+/** Per-transaction proof derived from a correlated EventLog entry. */
+export interface EscrowTransactionProofDTO {
+  transactionHash: string;
+  /** Escrow transaction kind (fund/release/refund) when known. */
+  type: string;
+  /** EventLog event family (e.g. `escrow`). */
+  eventType: string;
+  ledgerSequence: number | null;
+  confirmedAt: string | null;
+  eventLogId: string;
 }
 
-interface VerificationSnapshotInput {
-  escrow: IEscrow;
-  latestLedger: number;
+/** Versioned on-chain proof payload for an escrow. */
+export interface EscrowVerificationProofDTO {
+  schemaVersion: string;
+  dtoVersion: string;
+  escrowId: string;
+  deliveryId: string;
+  contractId: string | null;
+  status: EscrowStatus;
+  verified: boolean;
+  verificationStatus: EscrowVerificationStatus;
+  ledgerSequence: number | null;
+  transactionHash: string | null;
+  transactionHashes: string[];
+  confirmedAt: string | null;
+  confirmationCount: number;
+  transactions: EscrowTransactionProofDTO[];
+  cached: boolean;
 }
 
-type ProofTransactionType = 'fund' | 'release' | 'refund';
+interface VerificationCacheClient {
+  get(key: string): Promise<string | null>;
+  set(key: string, value: string, mode: 'EX', ttlSeconds: number): Promise<unknown>;
+}
+
+export interface EscrowVerificationServiceOptions {
+  ttlSeconds?: number;
+  /** Optional cache override for tests; null disables caching. */
+  cache?: VerificationCacheClient | null;
+}
+
+function isoDate(value: Date | string | null | undefined): string | null {
+  if (!value) return null;
+  const date = value instanceof Date ? value : new Date(value);
+  return Number.isNaN(date.getTime()) ? null : date.toISOString();
+}
+
+function collectTransactionHashes(escrow: IEscrow): string[] {
+  const hashes = new Set<string>();
+  for (const tx of escrow.transactions ?? []) {
+    if (tx?.hash) hashes.add(tx.hash.trim());
+  }
+  for (const hash of [
+    escrow.lockTransactionHash,
+    escrow.releaseTransactionHash,
+    escrow.refundTransactionHash,
+  ]) {
+    if (hash) hashes.add(hash.trim());
+  }
+  hashes.delete('');
+  return Array.from(hashes);
+}
 
 export class EscrowVerificationService {
-  constructor(
-    private readonly escrows: EscrowRepository = escrowRepository,
-    private readonly deliveries: DeliveryRepository = deliveryRepository,
-    private readonly rpcClient: Pick<
-      ISorobanRpcClient,
-      'getLatestLedger'
-    > = defaultSorobanRpcClient,
-    private readonly signingSecret: string = env.ESCROW_VERIFICATION_SIGNING_SECRET,
-    private readonly now: () => Date = (): Date => new Date(),
-  ) {}
+  private readonly ttlSeconds: number;
+  private readonly cacheOverride: VerificationCacheClient | null | undefined;
 
-  async getByEscrowId(
-    identifier: string,
-    requester: EscrowVerificationRequester,
-  ): Promise<EscrowVerificationResponse> {
-    const escrow = await this.escrows.findByIdOrContractId(identifier.trim());
-    if (!escrow) throw new AppError('Escrow not found', StatusCodes.NOT_FOUND);
-    return this.getForEscrow(escrow, requester);
+  constructor(options: EscrowVerificationServiceOptions = {}) {
+    this.ttlSeconds = options.ttlSeconds ?? env.ESCROW_VERIFICATION_CACHE_TTL_SECONDS;
+    this.cacheOverride = options.cache;
   }
 
-  async getByDeliveryId(
-    deliveryId: string,
-    requester: EscrowVerificationRequester,
-  ): Promise<EscrowVerificationResponse> {
-    if (!/^[a-f\d]{24}$/i.test(deliveryId)) {
-      throw new AppError('Invalid deliveryId', StatusCodes.BAD_REQUEST);
+  /**
+   * Return the versioned on-chain proof for an escrow addressed by its
+   * MongoDB ObjectId or Soroban contract id.
+   *
+   * States with no correlated EventLog entry are returned as
+   * `verified: false` / `verificationStatus: 'unverified'`. Only verified
+   * payloads are eligible for the Redis proof cache.
+   */
+  async getVerificationProof(escrowIdentifier: string): Promise<EscrowVerificationProofDTO> {
+    const identifier = typeof escrowIdentifier === 'string' ? escrowIdentifier.trim() : '';
+    if (!identifier) {
+      throw new AppError('Escrow ID is required.', httpStatus.BAD_REQUEST);
     }
-    const escrow = await this.escrows.findByDeliveryId(deliveryId);
+    if (!Types.ObjectId.isValid(identifier) && !identifier.startsWith('C')) {
+      throw new AppError('Invalid escrow ID format.', httpStatus.BAD_REQUEST);
+    }
+
+    const cache = this.resolveCache();
+    const cacheKey = `${ESCROW_VERIFICATION_CACHE_PREFIX}:${identifier}`;
+    const cached = await this.readCache(cache, cacheKey);
+    if (cached) return { ...cached, cached: true };
+
+    const escrow = Types.ObjectId.isValid(identifier)
+      ? await Escrow.findById(identifier)
+      : await Escrow.findOne({ contractId: identifier });
+
     if (!escrow) {
-      throw new AppError('Escrow not found for delivery', StatusCodes.NOT_FOUND);
+      throw new AppError('Escrow not found.', httpStatus.NOT_FOUND);
     }
-    return this.getForEscrow(escrow, requester);
+
+    const proof = await this.buildProof(escrow);
+
+    if (proof.verified) {
+      await this.writeCache(cache, cacheKey, proof);
+    }
+
+    return proof;
   }
 
-  async getByContractId(
-    contractId: string,
-    requester: EscrowVerificationRequester,
-  ): Promise<EscrowVerificationResponse> {
-    const escrow = await this.escrows.findByContractId(contractId);
-    if (!escrow) {
-      throw new AppError('Escrow not found for contract', StatusCodes.NOT_FOUND);
-    }
-    return this.getForEscrow(escrow, requester);
-  }
+  /** Derive ledger/transaction proof from EventCorrelation + EventLog rows. */
+  private async buildProof(escrow: HydratedDocument<IEscrow>): Promise<EscrowVerificationProofDTO> {
+    const escrowId = String(escrow._id);
+    const deliveryId = String(escrow.delivery);
+    const contractId = escrow.contractId ?? null;
+    const hashes = collectTransactionHashes(escrow);
 
-  /** Build a signed timeline snapshot from a ledger already read by the indexer. */
-  async createSnapshot(input: VerificationSnapshotInput): Promise<EscrowVerificationResponse> {
-    if (!Number.isSafeInteger(input.latestLedger) || input.latestLedger < 0) {
-      throw new AppError(
-        'Soroban RPC returned an invalid latest-ledger sequence.',
-        StatusCodes.BAD_GATEWAY,
-        true,
-        'ESCROW_RPC_INVALID_RESPONSE',
+    const entityIds = Array.from(
+      new Set([escrowId, deliveryId, contractId].filter((value): value is string => !!value)),
+    );
+
+    const correlations = await EventCorrelation.find({
+      entityType: 'escrow',
+      entityId: { $in: entityIds },
+    }).lean();
+
+    const correlatedHashes = correlations
+      .map((correlation) => correlation.transactionHash)
+      .filter((hash): hash is string => typeof hash === 'string' && hash.length > 0);
+    const correlatedLogIds = correlations
+      .map((correlation) => correlation.eventLogId)
+      .filter((id): id is Types.ObjectId => Boolean(id));
+
+    const allHashes = Array.from(new Set([...hashes, ...correlatedHashes]));
+
+    const orQueries: Record<string, unknown>[] = [];
+    if (allHashes.length > 0) {
+      orQueries.push({ transactionHash: { $in: allHashes } });
+    }
+    if (correlatedLogIds.length > 0) {
+      orQueries.push({ _id: { $in: correlatedLogIds } });
+    }
+    if (contractId) {
+      orQueries.push({ contractId });
+    }
+    orQueries.push(
+      { 'eventData.escrowId': { $in: [escrowId, contractId].filter(Boolean) } },
+      { 'eventData.escrow_id': { $in: [escrowId, contractId].filter(Boolean) } },
+      { 'eventData.deliveryId': deliveryId },
+      { 'eventData.delivery_id': deliveryId },
+    );
+
+    const rawEvents = await EventLog.find({ $or: orQueries })
+      .sort({ ledgerSequence: 1, createdAt: 1 })
+      .lean();
+
+    // Only count events that actually reference this escrow/delivery or one of
+    // its recorded transaction hashes, so a shared contractId can never leak
+    // another escrow's proof onto this one.
+    const escrowHashSet = new Set(allHashes);
+    const events = rawEvents.filter((event) => {
+      if (escrowHashSet.has(event.transactionHash)) return true;
+      const data = (event.eventData ?? {}) as Record<string, unknown>;
+      const candidates = [data.escrowId, data.escrow_id, data.deliveryId, data.delivery_id]
+        .filter((value): value is string => typeof value === 'string')
+        .map((value) => value.trim());
+      return (
+        candidates.includes(escrowId) ||
+        candidates.includes(deliveryId) ||
+        (contractId !== null && candidates.includes(contractId))
       );
-    }
-    return this.serializeAtLedger(input.escrow, input.latestLedger);
-  }
+    });
 
-  private async getForEscrow(
-    escrow: IEscrow,
-    requester: EscrowVerificationRequester,
-  ): Promise<EscrowVerificationResponse> {
-    const delivery = await this.assertAccess(escrow, requester);
+    const escrowTxByHash = new Map(
+      (escrow.transactions ?? []).map((tx) => [tx.hash.trim(), tx] as const),
+    );
 
-    let latestLedger: number;
-    try {
-      latestLedger = (await this.rpcClient.getLatestLedger()).sequence;
-    } catch {
-      throw new AppError(
-        'Escrow verification is unavailable because the Soroban RPC endpoint could not be reached.',
-        StatusCodes.SERVICE_UNAVAILABLE,
-        true,
-        'ESCROW_RPC_UNAVAILABLE',
-      );
-    }
-
-    if (!Number.isSafeInteger(latestLedger) || latestLedger < 0) {
-      throw new AppError(
-        'Soroban RPC returned an invalid latest-ledger sequence.',
-        StatusCodes.BAD_GATEWAY,
-        true,
-        'ESCROW_RPC_INVALID_RESPONSE',
-      );
-    }
-
-    return this.serializeAtLedger(escrow, latestLedger);
-  }
-
-  private async assertAccess(
-    escrow: IEscrow,
-    requester: EscrowVerificationRequester,
-  ): Promise<IDelivery> {
-    const delivery = await this.deliveries.findById(String(escrow.delivery));
-    if (!delivery) throw new AppError('Delivery not found for escrow', StatusCodes.NOT_FOUND);
-
-    if (requester.role === 'admin') return delivery;
-
-    const participants = [delivery.sender, delivery.userId, delivery.driverId]
-      .filter((id): id is NonNullable<typeof id> => Boolean(id))
-      .map(String);
-
-    if (!participants.includes(requester.id)) {
-      throw new AppError(
-        'You are not allowed to view this escrow verification.',
-        StatusCodes.FORBIDDEN,
-      );
-    }
-    return delivery;
-  }
-
-  private async serializeAtLedger(
-    escrow: IEscrow,
-    latestLedger: number,
-  ): Promise<EscrowVerificationResponse> {
-    const selectedTransaction = this.selectProofTransaction(escrow);
-    const proofLedger = selectedTransaction?.ledger ?? escrow.lastSyncedLedger ?? null;
-    const stale = false;
-    const verifiedAt = this.now().toISOString();
-    const assetCode = escrow.assetCode ?? escrow.asset;
-
-    if (!assetCode) {
-      throw new AppError(
-        'Escrow verification data is missing its persisted asset code.',
-        StatusCodes.INTERNAL_SERVER_ERROR,
-        true,
-        'ESCROW_DATA_INCOMPLETE',
-      );
-    }
-
-    const unsigned = {
-      version: ESCROW_VERIFICATION_RESPONSE_VERSION,
-      status: escrow.status,
-      stale,
-      proof: {
-        ledger: proofLedger,
-        transactionHash: selectedTransaction?.hash ?? this.fallbackTransactionHash(escrow),
-        confirmationCount:
-          proofLedger === null || latestLedger < proofLedger ? 0 : latestLedger - proofLedger + 1,
-      },
-      timestamps: {
-        createdAt: escrow.createdAt.toISOString(),
-        updatedAt: escrow.updatedAt.toISOString(),
-        lockedAt: escrow.lockedAt?.toISOString() ?? null,
-        releasedAt: escrow.releasedAt?.toISOString() ?? null,
-        refundedAt: escrow.refundedAt?.toISOString() ?? null,
-        verifiedAt,
-      },
-      balances: {
-        amount: escrow.amount,
-        assetCode,
-        assetIssuer: escrow.assetIssuer ?? null,
-      },
-    };
-
-    let attestation: EscrowVerificationResponse['attestation'] = null;
-    if (!stale) {
-      if (this.signingSecret.length < 32) {
-        throw new AppError(
-          'Escrow verification signing secret must contain at least 32 characters.',
-          StatusCodes.SERVICE_UNAVAILABLE,
-          true,
-          'ESCROW_ATTESTATION_NOT_CONFIGURED',
-        );
-      }
-
-      attestation = {
-        algorithm: 'HMAC-SHA256',
-        signature: crypto
-          .createHmac('sha256', this.signingSecret)
-          .update(JSON.stringify(unsigned))
-          .digest('hex'),
-        signedAt: verifiedAt,
+    const transactions: EscrowTransactionProofDTO[] = events.map((event) => {
+      const tx = escrowTxByHash.get(event.transactionHash);
+      return {
+        transactionHash: event.transactionHash,
+        type: tx?.type ?? event.eventType,
+        eventType: event.eventType,
+        ledgerSequence: event.ledgerSequence ?? tx?.ledger ?? null,
+        confirmedAt: isoDate(event.processedAt ?? event.createdAt ?? tx?.recordedAt),
+        eventLogId: String(event._id),
       };
+    });
+
+    const verified = transactions.length > 0;
+    const ledgers = transactions
+      .map((tx) => tx.ledgerSequence)
+      .filter((ledger): ledger is number => typeof ledger === 'number' && Number.isFinite(ledger));
+    const timestamps = transactions
+      .map((tx) => tx.confirmedAt)
+      .filter((value): value is string => typeof value === 'string');
+
+    const latestTransaction = verified ? transactions[transactions.length - 1] : null;
+    const transactionHashes = Array.from(new Set(transactions.map((tx) => tx.transactionHash)));
+
+    return {
+      schemaVersion: ESCROW_VERIFICATION_DTO_VERSION,
+      dtoVersion: ESCROW_VERIFICATION_DTO_VERSION,
+      escrowId,
+      deliveryId,
+      contractId,
+      status: escrow.status,
+      verified,
+      verificationStatus: verified ? 'verified' : 'unverified',
+      ledgerSequence: ledgers.length > 0 ? Math.max(...ledgers) : null,
+      transactionHash: latestTransaction?.transactionHash ?? null,
+      transactionHashes,
+      confirmedAt: timestamps.length > 0 ? timestamps[timestamps.length - 1] : null,
+      confirmationCount: transactions.length,
+      transactions,
+      cached: false,
+    };
+  }
+
+  private resolveCache(): VerificationCacheClient | null {
+    if (this.cacheOverride !== undefined) return this.cacheOverride;
+    try {
+      if (typeof getRedisClient !== 'function') return null;
+      const client = getRedisClient();
+      return (client ?? null) as unknown as VerificationCacheClient | null;
+    } catch {
+      return null;
     }
-
-    return serializeEscrowVerificationResponse({ ...unsigned, attestation });
   }
 
-  private selectProofTransaction(escrow: IEscrow): IEscrow['transactions'][number] | undefined {
-    const type: ProofTransactionType =
-      escrow.status === EscrowStatus.RELEASED
-        ? 'release'
-        : escrow.status === EscrowStatus.REFUNDED
-          ? 'refund'
-          : 'fund';
-
-    return escrow.transactions
-      .filter((transaction) => transaction.type === type)
-      .sort((left, right) => (right.ledger ?? 0) - (left.ledger ?? 0))[0];
+  private async readCache(
+    cache: VerificationCacheClient | null,
+    key: string,
+  ): Promise<EscrowVerificationProofDTO | null> {
+    if (!cache) return null;
+    try {
+      const raw = await cache.get(key);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as EscrowVerificationProofDTO;
+      if (
+        !parsed ||
+        parsed.schemaVersion !== ESCROW_VERIFICATION_DTO_VERSION ||
+        parsed.verified !== true
+      ) {
+        return null;
+      }
+      return parsed;
+    } catch (error) {
+      logger.warn(
+        `[EscrowVerificationService] Cache read failed — key=${key}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+      return null;
+    }
   }
 
-  private fallbackTransactionHash(escrow: IEscrow): string | null {
-    if (escrow.status === EscrowStatus.RELEASED) return escrow.releaseTransactionHash ?? null;
-    if (escrow.status === EscrowStatus.REFUNDED) return escrow.refundTransactionHash ?? null;
-    return escrow.lockTransactionHash ?? null;
+  private async writeCache(
+    cache: VerificationCacheClient | null,
+    key: string,
+    proof: EscrowVerificationProofDTO,
+  ): Promise<void> {
+    if (!cache) return;
+    try {
+      await cache.set(key, JSON.stringify({ ...proof, cached: false }), 'EX', this.ttlSeconds);
+    } catch (error) {
+      logger.warn(
+        `[EscrowVerificationService] Cache write failed — key=${key}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
+  }
+
+  private resolveActiveAbiVersion(escrow: IEscrow): string {
+    const snapshot = contractAbiService.getSnapshot();
+    const status = snapshot.contracts.find(
+      (contract) => contract.contractId === escrow.contractId || contract.name === 'escrow',
+    );
+    return status?.currentVersion ?? status?.expectedVersion ?? env.CONTRACT_ABI_EXPECTED_VERSION;
   }
 }
 
-export const escrowVerificationService = new EscrowVerificationService();
+export const eventProofVerificationService = new EscrowVerificationService();
+export const escrowVerificationService = eventProofVerificationService;
+export default eventProofVerificationService;

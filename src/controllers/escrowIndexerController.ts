@@ -11,8 +11,10 @@ import { syncEscrowReleasedEvents, syncEscrowRefundedEvents } from '../indexer/e
 import { AppError } from '../utils/AppError';
 import { sendSuccess } from '../utils/responseWrapper';
 import logger from '../config/logger';
-import { escrowVerificationService } from '../services/escrowVerificationService';
-import type { EscrowVerificationRequester } from '../services/escrowVerificationService';
+import {
+  escrowVerificationService,
+  type EscrowVerificationRequester,
+} from '../services/escrowStatusVerificationService';
 
 type RequestWithUser = Request & {
   user?: { _id?: unknown; id?: unknown; role?: unknown };
