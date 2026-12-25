@@ -20,7 +20,7 @@ import Escrow, { EscrowStatus, IEscrow } from '../src/models/Escrow';
 import Delivery, { DeliveryStatus, IDelivery } from '../src/models/Delivery';
 import { IUser, UserRole, UserStatus } from '../src/interfaces/IUser';
 import { escrowService } from '../src/services/escrow.service';
-import { escrowVerificationService } from '../src/services/escrowVerificationService';
+import { escrowVerificationService } from '../src/services/escrowStatusVerificationService';
 import { serializeEscrowVerificationResponse } from '../src/interfaces/escrowVerification';
 import type { EscrowVerificationResponse } from '../src/interfaces/escrowVerification';
 

@@ -357,6 +357,10 @@ interface EnvConfig {
   /** TTL (s) of the Redis cache for aggregated admin dashboard metrics. Default: 60 */
   ADMIN_DASHBOARD_CACHE_TTL_SECONDS: number;
 
+  // ── Escrow verification ──────────────────────────────────────────────────
+  /** TTL (s) for cached escrow on-chain verification proofs. Default: 60 */
+  ESCROW_VERIFICATION_CACHE_TTL_SECONDS: number;
+
   // ── Contract ABI / interface version negotiation ─────────────────
   /** Interval (ms) between periodic contract ABI version checks. Default: 300000 */
   CONTRACT_ABI_CHECK_INTERVAL_MS: number;
@@ -706,6 +710,11 @@ const envSchema = z.object({
   // ── Admin dashboard ──────────────────────────────────────────────────────
   /** TTL (s) of the Redis cache for aggregated admin dashboard metrics. Default: 60 */
   ADMIN_DASHBOARD_CACHE_TTL_SECONDS: numeric(z.coerce.number().int().min(1).max(86400).default(60)),
+
+  // ── Escrow verification ──────────────────────────────────────────────────
+  ESCROW_VERIFICATION_CACHE_TTL_SECONDS: numeric(
+    z.coerce.number().int().min(1).max(86400).default(60),
+  ),
 
   // ── Contract ABI / interface version negotiation ─────────────────
   CONTRACT_ABI_CHECK_INTERVAL_MS: numeric(z.coerce.number().int().min(1000).default(300000)),

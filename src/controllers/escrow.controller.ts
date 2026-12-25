@@ -1,14 +1,15 @@
 import { Request, Response, NextFunction } from 'express';
 import httpStatus from 'http-status-codes';
 import { escrowService } from '../services/escrow.service';
-import { attestationService } from '../services/attestationService';
+import {
+  escrowVerificationService,
+  type EscrowVerificationRequester,
+} from '../services/escrowStatusVerificationService';
+import { eventProofVerificationService } from '../services/escrowVerificationService';
 import { syncEscrowFundedEvents } from '../indexer/escrowHandlers';
 import { AppError } from '../utils/AppError';
 import { sendSuccess } from '../utils/responseWrapper';
 import logger from '../config/logger';
-import { escrowVerificationService } from '../services/escrowVerificationService';
-import type { EscrowVerificationRequester } from '../services/escrowVerificationService';
-
 type RequestWithUser = Request & {
   user?: { _id?: unknown; id?: unknown; role?: unknown };
 };
@@ -133,6 +134,27 @@ export class EscrowController {
       });
 
       sendSuccess(res, { escrow }, 'Escrow funded successfully', httpStatus.CREATED);
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
+   * Return the versioned on-chain verification proof for an escrow.
+   *
+   * @route GET /api/v1/escrows/:id/verify
+   */
+  async verify(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const proof = await eventProofVerificationService.getVerificationProof(req.params.id);
+      sendSuccess(
+        res,
+        proof,
+        proof.verified
+          ? 'Escrow verified on-chain successfully.'
+          : 'Escrow has no on-chain verification proof.',
+        httpStatus.OK,
+      );
     } catch (error) {
       next(error);
     }

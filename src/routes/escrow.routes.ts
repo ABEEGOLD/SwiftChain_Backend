@@ -6,7 +6,7 @@ import requireRole from '../middleware/requireRole';
 import { requireIdempotencyKey } from '../middlewares/idempotency';
 import { escrowAttestationParamsSchema, fundEscrowBodySchema } from '../validators/escrowValidator';
 import authenticate from '../middleware/authenticate';
-import { exportEscrowProof } from '../controllers/escrowProofExportController';
+import { verifyEscrow } from '../controllers/escrowController';
 
 /**
  * Escrow routes.
@@ -15,8 +15,7 @@ import { exportEscrowProof } from '../controllers/escrowProofExportController';
  *
  * Endpoints:
  *   POST /api/v1/escrow/fund                  — record an on-chain escrow_funded event (idempotent)
- *   GET  /api/v1/escrow/:id/attestation       — signed status attestation (digest + signature)
- *   GET  /api/v1/escrow/:id/verify            — alias returning the signed status attestation
+ *   GET  /api/v1/escrow/:id/verify             — versioned on-chain verification proof
  *   GET  /api/v1/escrow/delivery/:deliveryId  — escrow record for a delivery
  *   GET  /api/v1/escrow/contract/:contractId  — escrow record for a contract id
  *   GET  /api/v1/escrow/:escrowId/verification — canonical verification DTO
@@ -196,101 +195,7 @@ router.post(
 
 router.get('/delivery/:deliveryId', escrowController.getByDelivery.bind(escrowController));
 router.get('/contract/:contractId', escrowController.getByContract.bind(escrowController));
-
-/**
- * @openapi
- * /v1/escrow/{id}/attestation:
- *   get:
- *     tags: [Escrow]
- *     summary: Get a signed escrow status attestation
- *     description: |
- *       Returns a tamper-evident snapshot of the persisted escrow status
- *       (status, balance, ledger, timestamps and recorded transactions) together
- *       with its canonical SHA-256 digest and Ed25519 signature.
- *
- *       Canonical payload serialization is UTF-8 JSON with object keys sorted
- *       lexicographically at every depth. `digest` is the lowercase hex SHA-256
- *       of that canonical JSON, `signature` is the base64 Ed25519 signature over
- *       the raw digest bytes, and `publicKeyFingerprint` is the lowercase hex
- *       SHA-256 of the signer's raw 32-byte Ed25519 public key.
- *     security:
- *       - bearerAuth: []
- *     parameters:
- *       - in: path
- *         name: id
- *         required: true
- *         schema:
- *           type: string
- *         description: Escrow MongoDB ObjectId or Soroban contract id (`C...`).
- *     responses:
- *       200:
- *         description: Signed escrow status attestation
- *         content:
- *           application/json:
- *             schema:
- *               $ref: '#/components/schemas/EscrowAttestationResponse'
- *       400:
- *         $ref: '#/components/responses/ValidationError'
- *       401:
- *         $ref: '#/components/responses/Unauthorized'
- *       404:
- *         $ref: '#/components/responses/NotFound'
- *       503:
- *         description: Escrow attestation signing key is not configured or invalid
- *         content:
- *           application/json:
- *             schema: { $ref: '#/components/schemas/ErrorResponse' }
- */
-router.get(
-  '/:id/attestation',
-  validate({ params: escrowAttestationParamsSchema }),
-  escrowController.getAttestation.bind(escrowController),
-);
-
-/**
- * @openapi
- * /v1/escrow/{id}/verify:
- *   get:
- *     tags: [Escrow]
- *     summary: Verify escrow status and return its signed attestation
- *     description: |
- *       Alias of `GET /v1/escrow/{id}/attestation`. Returns the signed escrow
- *       status attestation containing `payload`, `digest`, `signature`,
- *       `algorithm` and `publicKeyFingerprint`.
- *     security:
- *       - bearerAuth: []
- *     parameters:
- *       - in: path
- *         name: id
- *         required: true
- *         schema:
- *           type: string
- *         description: Escrow MongoDB ObjectId or Soroban contract id (`C...`).
- *     responses:
- *       200:
- *         description: Signed escrow status attestation
- *         content:
- *           application/json:
- *             schema:
- *               $ref: '#/components/schemas/EscrowAttestationResponse'
- *       400:
- *         $ref: '#/components/responses/ValidationError'
- *       401:
- *         $ref: '#/components/responses/Unauthorized'
- *       404:
- *         $ref: '#/components/responses/NotFound'
- *       503:
- *         description: Escrow attestation signing key is not configured or invalid
- *         content:
- *           application/json:
- *             schema: { $ref: '#/components/schemas/ErrorResponse' }
- */
-router.get(
-  '/:id/verify',
-  validate({ params: escrowAttestationParamsSchema }),
-  escrowController.getAttestation.bind(escrowController),
-);
-
+router.get('/:id/verify', verifyEscrow);
 router.get('/:escrowId/verification', escrowController.getVerification.bind(escrowController));
 
 /**
@@ -401,103 +306,89 @@ router.post('/release', escrowController.release.bind(escrowController));
 
 /**
  * @openapi
- * /v1/escrow/release/redeem:
- *   post:
+ * /v1/escrow/{id}/verify:
+ *   get:
  *     tags: [Escrow]
- *     summary: Redeem a release pre-approval and release the escrow
+ *     summary: Get a versioned on-chain verification proof for an escrow
  *     description: |
- *       Consumes a pre-approval token minted by
- *       `/v1/escrow/{escrowId}/release/preapprove` and releases the escrow it
- *       is bound to.
- *
- *       The nonce is consumed atomically before the release is delegated, so a
- *       replay is rejected even if the first attempt's release later fails.
- *       Release itself still runs through the existing Redlock-guarded path,
- *       which remains the single serialisation point between a redeem and a
- *       manual release.
- *     security:
- *       - bearerAuth: []
- *     requestBody:
- *       required: true
- *       content:
- *         application/json:
- *           schema:
- *             type: object
- *             required: [token, transactionHash]
- *             properties:
- *               token:
- *                 type: string
- *                 description: The pre-approval token.
- *               transactionHash:
- *                 type: string
- *                 description: Hash of the on-chain release operation.
- *               ledger:
- *                 type: integer
- *                 description: Ledger sequence, for the audit trail.
- *     responses:
- *       200:
- *         description: Pre-approval redeemed and escrow released
- *       400:
- *         description: Malformed token or body
- *       401:
- *         description: Token is invalid, unsigned or expired
- *       403:
- *         description: Caller is not a driver or admin
- *       409:
- *         description: Pre-approval has already been redeemed
- *       503:
- *         description: Redis unavailable, so single-use cannot be enforced
- */
-router.post(
-  '/release/redeem',
-  requireRole(UserRole.DRIVER, UserRole.ADMIN),
-  validate({ body: redeemPreapprovalBodySchema }),
-  escrowReleasePreapprovalController.redeem.bind(escrowReleasePreapprovalController),
-);
-
-/**
- * @openapi
- * /v1/escrow/{escrowId}/release/preapprove:
- *   post:
- *     tags: [Escrow]
- *     summary: Mint a one-time release pre-approval after a verified handoff
- *     description: |
- *       Issues a short-lived, signed pre-approval bound to one escrow and one
- *       nonce, which the release flow redeems exactly once. Intended to be
- *       called after a successful QR handoff, so the frontend can trigger the
- *       release without re-asserting authorization.
- *
- *       Requires proof of delivery to be on record **and** its attestation to
- *       verify. Three guards back the token: an HMAC signature over the
- *       payload, a Redis TTL on the nonce, and atomic deletion of that nonce on
- *       redemption.
+ *       Derives a verification proof from indexed EventLog and EventCorrelation
+ *       records. Escrows without on-chain backing are returned as unverified.
  *     security:
  *       - bearerAuth: []
  *     parameters:
  *       - in: path
- *         name: escrowId
+ *         name: id
  *         required: true
- *         schema: { type: string }
- *         description: Escrow ObjectId or Soroban contract id.
+ *         schema:
+ *           type: string
+ *         description: Escrow id, delivery id, contract id, or transaction hash.
  *     responses:
- *       201:
- *         description: Pre-approval issued
- *       403:
- *         description: Caller is not a driver or admin
+ *       200:
+ *         description: Escrow verification proof
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 success:
+ *                   type: boolean
+ *                   example: true
+ *                 message:
+ *                   type: string
+ *                 data:
+ *                   $ref: '#/components/schemas/EscrowEventVerificationResponse'
+ *       400:
+ *         $ref: '#/components/responses/ValidationError'
+ *       401:
+ *         $ref: '#/components/responses/Unauthorized'
  *       404:
- *         description: No escrow matches the supplied identifier
- *       409:
- *         description: Escrow is not in a releasable state
- *       422:
- *         description: Proof of delivery missing or its attestation failed to verify
- *       503:
- *         description: Redis unavailable, so single-use cannot be enforced
+ *         $ref: '#/components/responses/NotFound'
  */
-router.post(
-  '/:escrowId/release/preapprove',
-  requireRole(UserRole.DRIVER, UserRole.ADMIN),
-  validate({ params: issuePreapprovalParamsSchema }),
-  escrowReleasePreapprovalController.issue.bind(escrowReleasePreapprovalController),
-);
+
+/**
+ * @openapi
+ * /v1/escrows/{id}/verify:
+ *   get:
+ *     tags: [Escrow]
+ *     summary: Get a versioned on-chain verification proof for an escrow (plural alias)
+ *     description: |
+ *       Alias of `/v1/escrow/{id}/verify`. Derives a verification proof from
+ *       indexed EventLog and EventCorrelation records.
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema:
+ *           type: string
+ *         description: Escrow id, delivery id, contract id, or transaction hash.
+ *     responses:
+ *       200:
+ *         description: Escrow verification proof
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 success:
+ *                   type: boolean
+ *                   example: true
+ *                 message:
+ *                   type: string
+ *                 data:
+ *                   $ref: '#/components/schemas/EscrowEventVerificationResponse'
+ *       400:
+ *         $ref: '#/components/responses/ValidationError'
+ *       401:
+ *         $ref: '#/components/responses/Unauthorized'
+ *       404:
+ *         $ref: '#/components/responses/NotFound'
+ */
+
+/** Router exposing only the plural `/v1/escrows/:id/verify` alias. */
+export const escrowVerificationRoutes = Router();
+escrowVerificationRoutes.use(authenticate);
+escrowVerificationRoutes.get('/:id/verify', verifyEscrow);
 
 export default router;

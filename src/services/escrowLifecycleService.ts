@@ -3,14 +3,11 @@ import { DeliveryMilestone } from '../models/DeliveryEvent';
 import { IDelivery } from '../models/Delivery';
 import { deliveryRepository, DeliveryRepository } from '../repositories/DeliveryRepository';
 import { deliveryService, DeliveryService } from './delivery.service';
-import { notificationService, NotificationService } from './notificationService';
-import { webhookService, WebhookService } from './webhookService';
-import { escrowVerificationService, EscrowVerificationService } from './escrowVerificationService';
-import { emitEscrowLifecycle } from '../sockets/connectionHandler';
-import type {
-  EscrowVerificationProof,
-  EscrowVerificationResponse,
-} from '../interfaces/escrowVerification';
+import {
+  escrowVerificationService,
+  EscrowStatusVerificationService,
+} from './escrowStatusVerificationService';
+import type { EscrowVerificationResponse } from '../interfaces/escrowVerification';
 import logger from '../config/logger';
 
 export type EscrowLifecycleStatus = 'locked' | 'released';
@@ -19,9 +16,7 @@ export class EscrowLifecycleService {
   constructor(
     private readonly deliveries: DeliveryRepository = deliveryRepository,
     private readonly deliveryMilestones: DeliveryService = deliveryService,
-    private readonly notifications: NotificationService = notificationService,
-    private readonly webhooks: WebhookService = webhookService,
-    private readonly verification: EscrowVerificationService = escrowVerificationService,
+    private readonly verification: EscrowStatusVerificationService = escrowVerificationService,
   ) {}
 
   /** Fan out a confirmed indexer event without allowing consumer failures to roll it back. */
