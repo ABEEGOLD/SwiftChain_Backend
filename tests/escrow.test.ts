@@ -35,6 +35,7 @@ jest.mock('../src/config/redis', () => ({
     get: jest.fn(),
     set: jest.fn(),
   },
+  getRedisClient: jest.fn(() => null),
 }));
 
 // ─── In-memory MongoDB ─────────────────────────────────────────────────────────

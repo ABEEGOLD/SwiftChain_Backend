@@ -48,6 +48,7 @@ import { driverService } from '../services/driverService';
 import { driverRatingService } from '../services/driverRatingService';
 import * as fleetService from '../services/fleetService';
 import { escrowService } from '../services/escrow.service';
+import { escrowTimelineService } from '../services/escrowTimelineService';
 import { escrowVerificationService } from '../services/escrowVerificationService';
 import { escrowLifecycleService } from '../services/escrowLifecycleService';
 import * as disputeService from '../services/disputeService';
@@ -78,6 +79,7 @@ import { driverController } from '../controllers/driverController';
 import { driverRatingController } from '../controllers/driverRatingController';
 import * as fleetController from '../controllers/fleetController';
 import { escrowController } from '../controllers/escrow.controller';
+import { escrowTimelineController } from '../controllers/escrowTimeline.controller';
 import * as disputeController from '../controllers/disputeController';
 import * as adminController from '../controllers/adminController';
 import dashboardController from '../controllers/dashboardController';
@@ -137,6 +139,7 @@ export function createDIContainer(): AwilixContainer {
     [TOKENS.driverRatingService]: asValue(driverRatingService),
     [TOKENS.fleetService]: asValue(fleetService),
     [TOKENS.escrowService]: asValue(escrowService),
+    [TOKENS.escrowTimelineService]: asValue(escrowTimelineService),
     [TOKENS.escrowVerificationService]: asValue(escrowVerificationService),
     [TOKENS.escrowLifecycleService]: asValue(escrowLifecycleService),
     [TOKENS.disputeService]: asValue(disputeService),
@@ -176,6 +179,7 @@ export function createDIContainer(): AwilixContainer {
     [TOKENS.driverRatingController]: asValue(driverRatingController),
     [TOKENS.fleetController]: asValue(fleetController),
     [TOKENS.escrowController]: asValue(escrowController),
+    [TOKENS.escrowTimelineController]: asValue(escrowTimelineController),
     [TOKENS.disputeController]: asValue(disputeController),
     [TOKENS.adminController]: asValue(adminController),
     [TOKENS.dashboardController]: asValue(dashboardController),

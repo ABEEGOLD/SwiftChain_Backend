@@ -6,9 +6,13 @@ import { getDashboardMetrics } from '../controllers/dashboardController';
 import { dlqController } from '../controllers/dlqController';
 import eventLogController from '../controllers/eventLogController';
 import { UserRole } from '../interfaces/IUser';
+import { listEscrowDriftAlerts } from '../controllers/escrowReconciliationController';
 import { buildQueryOptions } from '../middlewares/queryMiddleware';
 import { QueryFeatureConfig } from '../types/query';
 import { searchAdminDrivers } from '../controllers/adminDriverSearchController';
+import { listVerificationAudit } from '../controllers/auditController';
+import validate from '../middleware/validate';
+import { verificationAuditQuerySchema } from '../validators/verificationAuditValidator';
 import { getAdminProofMetrics } from '../controllers/metricsController';
 
 const router = Router();
@@ -42,6 +46,7 @@ const adminDriverQueryConfig: QueryFeatureConfig = {
 // All admin routes require a valid JWT AND the admin role
 router.use(authenticate);
 router.use(requireRole(UserRole.ADMIN));
+router.get('/escrow-drift-alerts', listEscrowDriftAlerts);
 
 /**
  * @openapi
@@ -474,6 +479,13 @@ router.get(
 router.get(
   '/explorer/entities/:entityType/:entityId',
   eventLogController.getEventsForEntity.bind(eventLogController),
+);
+
+// Verification audit trail (who verified which proof, and when).
+router.get(
+  '/verification-audit',
+  validate({ query: verificationAuditQuerySchema }),
+  listVerificationAudit,
 );
 
 export default router;

@@ -16,6 +16,8 @@ import {
  * Increment on breaking schema changes.
  */
 export const SOCKET_EVENT_CONTRACT_VERSION = 1 as const;
+export const SUPPORTED_CONTRACT_VERSIONS = [1, 2] as const;
+export type SupportedContractVersion = (typeof SUPPORTED_CONTRACT_VERSIONS)[number];
 
 /**
  * Canonical Socket.IO event names for streamed on-chain contract events.
@@ -268,5 +270,34 @@ export function getSocketEventContracts(): SocketEventContractDescriptor {
       dispute: ['dispute_opened', 'dispute_resolved'],
       reputation: ['reputation_increased', 'reputation_slashed'],
     },
+  };
+}
+
+/**
+ * Check whether a requested contract version is supported and compatible.
+ */
+export function isContractVersionCompatible(version: number): version is SupportedContractVersion {
+  return (SUPPORTED_CONTRACT_VERSIONS as readonly number[]).includes(version);
+}
+
+/**
+ * Transition a validated v1 contract frame to a target supported version (v1 or v2)
+ * while preserving wire-format compatibility. Throws if targetVersion is unsupported.
+ */
+export function transitionContractFrameVersion<
+  T extends { version: number; eventId: string; eventName: string },
+>(
+  frame: T,
+  targetVersion: SupportedContractVersion,
+): Omit<T, 'version'> & { version: SupportedContractVersion } {
+  if (!isContractVersionCompatible(frame.version)) {
+    throw new Error(`Unsupported source contract version: ${frame.version}`);
+  }
+  if (!isContractVersionCompatible(targetVersion)) {
+    throw new Error(`Unsupported target contract version: ${targetVersion}`);
+  }
+  return {
+    ...frame,
+    version: targetVersion,
   };
 }
