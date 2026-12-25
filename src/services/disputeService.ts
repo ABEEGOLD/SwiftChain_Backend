@@ -1,10 +1,19 @@
+import crypto from 'crypto';
 import { StatusCodes } from 'http-status-codes';
 import mongoose, { SortOrder } from 'mongoose';
-import Dispute, { DisputeReason, DisputeStatus, IDispute } from '../models/Dispute';
+import Dispute, {
+  DisputeReason,
+  DisputeStatus,
+  IDispute,
+  IDisputeAttestation,
+  IDisputeAttestationPayload,
+  IDisputeEvidenceHash,
+} from '../models/Dispute';
 import Delivery, { DeliveryStatus } from '../models/Delivery';
 import { sorobanService } from '../blockchain/soroban.service';
 import AppError from '../utils/AppError';
 import logger from '../config/logger';
+import env from '../config/env';
 import type {
   CreateDisputeInput,
   ResolveDisputeInput,
@@ -22,6 +31,109 @@ const populateOptions = [
   { path: 'raisedBy', select: 'firstName lastName email' },
   { path: 'deliveryId', select: 'deliveryId status userId driverId' },
 ];
+
+// ─── Evidence hashes & signed dispute attestation ────────────────────────────
+
+export interface RecordEvidenceHashInput {
+  disputeId: string;
+  evidenceId?: string;
+  url: string;
+  contentHash: string;
+  hashAlgorithm?: 'sha256';
+}
+
+/**
+ * Build the HMAC-signed attestation for a dispute, including the hash of every
+ * piece of evidence that has been anchored to it.
+ */
+export const buildDisputeAttestation = (dispute: IDispute): IDisputeAttestation => {
+  const signedAt = new Date();
+  const payload: IDisputeAttestationPayload = {
+    schema: 'swiftchain.dispute.v1',
+    disputeId: String(dispute._id),
+    deliveryId: dispute.deliveryId,
+    status: dispute.status,
+    evidenceHashes: (dispute.evidenceHashes ?? []).map((entry) => ({
+      url: entry.url,
+      contentHash: entry.contentHash,
+    })),
+    timestamp: signedAt.toISOString(),
+  };
+  const canonicalPayload = JSON.stringify(payload);
+  const signature = crypto
+    .createHmac('sha256', env.DISPUTE_ATTESTATION_SECRET)
+    .update(canonicalPayload)
+    .digest('hex');
+
+  return { payload, canonicalPayload, signature, signedAt };
+};
+
+/** Recompute the dispute attestation in place after any attested field changes. */
+export const applyDisputeAttestation = (dispute: IDispute): IDispute => {
+  dispute.attestation = buildDisputeAttestation(dispute);
+  return dispute;
+};
+
+/** Verify the HMAC signature of a dispute attestation using a constant-time compare. */
+export const verifyDisputeAttestation = (dispute: Pick<IDispute, 'attestation'>): boolean => {
+  const attestation = dispute.attestation;
+  if (!attestation?.canonicalPayload || !attestation.signature) return false;
+  const expected = crypto
+    .createHmac('sha256', env.DISPUTE_ATTESTATION_SECRET)
+    .update(attestation.canonicalPayload)
+    .digest('hex');
+  const actualBuffer = Buffer.from(attestation.signature, 'hex');
+  const expectedBuffer = Buffer.from(expected, 'hex');
+  return (
+    actualBuffer.length === expectedBuffer.length &&
+    crypto.timingSafeEqual(actualBuffer, expectedBuffer)
+  );
+};
+
+/**
+ * Anchor an upload's content hash on the dispute record and refresh its signed
+ * attestation. Returns `null` when the dispute does not exist so upload callers
+ * that predate dispute validation keep working.
+ */
+export const recordEvidenceHash = async (
+  input: RecordEvidenceHashInput,
+): Promise<IDispute | null> => {
+  const { disputeId, evidenceId, url, contentHash, hashAlgorithm = 'sha256' } = input;
+
+  if (!mongoose.Types.ObjectId.isValid(disputeId)) {
+    throw new AppError('Invalid dispute ID format.', StatusCodes.BAD_REQUEST);
+  }
+
+  const dispute = await Dispute.findById(disputeId);
+  if (!dispute) {
+    logger.debug(`[Dispute] Evidence hash skipped — dispute ${disputeId} not found`);
+    return null;
+  }
+
+  const existing = dispute.evidenceHashes ?? [];
+  const duplicate = existing.some(
+    (entry) =>
+      (evidenceId !== undefined && entry.evidenceId === evidenceId) ||
+      (entry.url === url && entry.contentHash === contentHash),
+  );
+
+  if (!duplicate) {
+    const entry: IDisputeEvidenceHash = {
+      url,
+      contentHash,
+      hashAlgorithm,
+      evidenceId,
+      attestedAt: new Date(),
+    };
+    dispute.evidenceHashes = [...existing, entry];
+    logger.info(`[Dispute] Evidence hash anchored on dispute ${disputeId} — ${contentHash}`);
+  }
+
+  applyDisputeAttestation(dispute);
+  await dispute.save();
+
+  return dispute;
+};
 
 export const createDispute = async (input: CreateDisputeInput): Promise<IDispute> => {
   const { deliveryId, raisedBy, reason, description, evidenceUrls } = input;
@@ -70,7 +182,7 @@ export const createDispute = async (input: CreateDisputeInput): Promise<IDispute
     logger.warn(`[Dispute] Failed to fetch latest Soroban ledger for audit stamp: ${message}`);
   }
 
-  const dispute = await Dispute.create({
+  const dispute = new Dispute({
     deliveryId,
     raisedBy,
     reason,
@@ -79,6 +191,8 @@ export const createDispute = async (input: CreateDisputeInput): Promise<IDispute
     status: DisputeStatus.OPEN,
     raisedAtLedger,
   });
+  applyDisputeAttestation(dispute);
+  await dispute.save();
 
   logger.info(
     `[Dispute] User ${raisedBy} opened dispute ${dispute._id} for delivery ${deliveryId}`,
@@ -162,6 +276,7 @@ export const resolveDispute = async (id: string, input: ResolveDisputeInput): Pr
   dispute.resolvedBy = input.resolvedBy;
   dispute.resolvedAt = new Date();
 
+  applyDisputeAttestation(dispute);
   await dispute.save();
 
   logger.info(`[Dispute] Dispute ${id} updated to status '${input.status}' by ${input.resolvedBy}`);
@@ -190,6 +305,7 @@ export const addEvidence = async (id: string, input: AddEvidenceInput): Promise<
   const newUrls = input.evidenceUrls.filter((url) => !existingUrls.includes(url));
   dispute.evidenceUrls = [...existingUrls, ...newUrls];
 
+  applyDisputeAttestation(dispute);
   await dispute.save();
 
   logger.info(`[Dispute] ${newUrls.length} evidence URLs added to dispute ${id}`);
@@ -221,6 +337,7 @@ export const updateDispute = async (id: string, input: UpdateDisputeInput): Prom
     dispute.evidenceUrls = input.evidenceUrls;
   }
 
+  applyDisputeAttestation(dispute);
   await dispute.save();
 
   logger.info(`[Dispute] Dispute ${id} updated`);
@@ -299,7 +416,7 @@ export const openDisputeFromEvent = async (input: DisputeOpenedEventInput): Prom
     return existing;
   }
 
-  const dispute = await Dispute.create({
+  const dispute = new Dispute({
     disputeId,
     deliveryId,
     openedBy,
@@ -309,6 +426,8 @@ export const openDisputeFromEvent = async (input: DisputeOpenedEventInput): Prom
     status: DisputeStatus.OPEN,
     openedLedger: ledgerSequence,
   });
+  applyDisputeAttestation(dispute);
+  await dispute.save();
 
   logger.info(
     `[Dispute] On-chain dispute ${disputeId} recorded for delivery ${deliveryId} ` +
@@ -338,6 +457,7 @@ export const resolveDisputeFromEvent = async (
   dispute.resolvedLedger = ledgerSequence;
   dispute.resolvedAt = new Date();
 
+  applyDisputeAttestation(dispute);
   await dispute.save();
 
   logger.info(`[Dispute] On-chain dispute ${disputeId} resolved at ledger ${ledgerSequence}`);

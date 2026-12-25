@@ -160,25 +160,69 @@ export const acquireLock = async (resource: string, options: LockOptions = {}): 
  *   return await releaseEscrow(escrowId);
  * });
  */
-export const withLock = async <T>(
-  resource: string,
+/**
+ * Acquire several locks atomically so a caller can guard all resources an
+ * operation touches (e.g. the release and resolve locks for one escrow).
+ *
+ * @param resources - Non-empty list of unique lock resource keys
+ * @param options   - TTL and retry settings (defaults from env)
+ * @throws Error if any lock cannot be acquired after all retries
+ */
+export const acquireLocks = async (
+  resources: string[],
+  options: LockOptions = {},
+): Promise<Lock> => {
+  if (resources.length === 0) {
+    throw new Error('At least one lock resource is required');
+  }
+  const ttl = options.ttl ?? env.REDIS_LOCK_TTL_MS;
+  const retryCount = options.retryCount ?? env.REDIS_LOCK_RETRY_COUNT;
+  const retryDelay = options.retryDelay ?? env.REDIS_LOCK_RETRY_DELAY_MS;
+
+  logger.debug(
+    `[Redlock] Acquiring ${resources.length} lock(s): ${resources.join(
+      ', ',
+    )} (TTL: ${ttl}ms, retries: ${retryCount})`,
+  );
+
+  try {
+    return await redlock.acquire(resources, ttl, { retryCount, retryDelay });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Unknown error';
+    logger.warn(`[Redlock] Failed to acquire locks [${resources.join(', ')}] - ${message}`);
+    throw new Error(`Failed to acquire lock for ${resources.join(', ')}: ${message}`);
+  }
+};
+
+/**
+ * Execute a function while holding several distributed locks atomically.
+ * The locks are released in one operation in the `finally` block.
+ */
+export const withLocks = async <T>(
+  resources: string[],
   fn: () => Promise<T>,
   options: LockOptions = {},
 ): Promise<T> => {
-  const lock = await acquireLock(resource, options);
+  const lock = await acquireLocks(resources, options);
 
   try {
     return await fn();
   } finally {
     try {
       await lock.release();
-      logger.debug(`[Redlock] Lock released for resource: ${resource}`);
+      logger.debug(`[Redlock] Locks released: ${resources.join(', ')}`);
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error';
-      logger.warn(`[Redlock] Error releasing lock for resource: ${resource} - ${message}`);
+      logger.warn(`[Redlock] Error releasing locks - ${message}`);
     }
   }
 };
+
+export const withLock = async <T>(
+  resource: string,
+  fn: () => Promise<T>,
+  options: LockOptions = {},
+): Promise<T> => withLocks([resource], fn, options);
 
 export default {
   redisClient,
@@ -186,5 +230,7 @@ export default {
   initializeRedis,
   disconnectRedis,
   acquireLock,
+  acquireLocks,
   withLock,
+  withLocks,
 };

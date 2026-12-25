@@ -16,6 +16,11 @@ export enum DeliveryMilestone {
    * auto-cancelled because its escrow funding window lapsed — issue #247.
    */
   FUNDING_WINDOW_LAPSED = 'funding_window_lapsed',
+  /**
+   * Raised when an optimistic escrow/delivery transition is rolled back by
+   * reconciliation after an on-chain Soroban contract call reverts.
+   */
+  CONTRACT_REVERTED = 'contract_reverted',
 }
 
 /** The milestone raised when a delivery enters each status. */
