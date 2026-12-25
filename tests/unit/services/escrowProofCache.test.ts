@@ -1,227 +1,194 @@
+/**
+ * Unit tests for EscrowProofCache.
+ *
+ * Covers the required cache paths:
+ *  - key format (`escrow:{id}:proof`)
+ *  - cache hit / miss
+ *  - TTL expiry using a deterministic clock
+ *  - explicit invalidation and invalidation on a newer confirmation
+ *  - fail-open behaviour when Redis errors
+ */
+
+import { InMemoryRedis } from '../helpers/InMemoryRedis';
+
+const mockRedisHolder: { client: InMemoryRedis | null } = { client: null };
+
+jest.mock('../../../src/config/redis', () => ({
+  __esModule: true,
+  getRedisClient: (): InMemoryRedis | null => mockRedisHolder.client,
+  get redisClient(): InMemoryRedis | null {
+    return mockRedisHolder.client;
+  },
+}));
+
+jest.mock('../../../src/config/logger', () => ({
+  __esModule: true,
+  default: {
+    info: jest.fn(),
+    warn: jest.fn(),
+    error: jest.fn(),
+    debug: jest.fn(),
+  },
+}));
+
 import {
   EscrowProofCache,
   buildEscrowProofCacheKey,
-  MAX_STALE_TOLERANCE_MS,
+  DEFAULT_ESCROW_PROOF_CACHE_TTL_SECONDS,
 } from '../../../src/services/escrowProofCache';
+import logger from '../../../src/config/logger';
+
+const ESCROW_ID = '64b7f3a1c2d4e5f6a7b8c9d0';
 
 interface SampleProof {
   escrowId: string;
+  status: string;
   ledgerSequence: number;
   transactionHash: string;
   transactions: Array<{ hash: string; ledger: number }>;
 }
 
 const sampleProof = (overrides: Partial<SampleProof> = {}): SampleProof => ({
-  escrowId: 'escrow-1',
+  escrowId: ESCROW_ID,
+  status: 'locked',
   ledgerSequence: 100,
   transactionHash: 'tx-fund-1',
   transactions: [{ hash: 'tx-fund-1', ledger: 100 }],
   ...overrides,
 });
 
-const flushTasks = async (): Promise<void> => {
-  await new Promise((resolve) => setTimeout(resolve, 0));
-};
+describe('EscrowProofCache', () => {
+  let now: number;
+  let redis: InMemoryRedis;
+  let cache: EscrowProofCache;
+  let warnSpy: jest.SpyInstance;
 
-describe('EscrowProofCache auto-refresh policy', () => {
-  it('uses the canonical escrow proof cache key and exposes configured timing', () => {
-    const cache = new EscrowProofCache({
-      ttlMs: 1_500,
-      maxStaleToleranceMs: 2_500,
-      redis: null,
-    });
-
-    expect(buildEscrowProofCacheKey('abc')).toBe('escrow:abc:proof');
-    expect(cache.keyFor('abc')).toBe('escrow:abc:proof');
-    expect(cache.getTtlSeconds()).toBe(1.5);
-    expect(cache.getMaxStaleToleranceMs()).toBe(2_500);
-    expect(MAX_STALE_TOLERANCE_MS).toBeGreaterThan(0);
+  beforeEach(() => {
+    now = 1_700_000_000_000;
+    redis = new InMemoryRedis(() => now);
+    mockRedisHolder.client = redis;
+    cache = new EscrowProofCache({ ttlSeconds: 30 });
+    warnSpy = jest.spyOn(logger, 'warn').mockImplementation(() => undefined);
   });
 
-  it('serves a fresh cached proof without re-running the loader', async () => {
-    let now = 0;
-    const cache = new EscrowProofCache({
-      ttlMs: 1_000,
-      maxStaleToleranceMs: 5_000,
-      now: () => now,
-      redis: null,
-    });
+  afterEach(() => {
+    warnSpy.mockRestore();
+    mockRedisHolder.client = null;
+  });
+
+  it('builds the canonical key escrow:{id}:proof', () => {
+    expect(buildEscrowProofCacheKey(ESCROW_ID)).toBe(`escrow:${ESCROW_ID}:proof`);
+    expect(cache.keyFor(ESCROW_ID)).toBe(`escrow:${ESCROW_ID}:proof`);
+  });
+
+  it('uses the configured TTL and falls back to the default', () => {
+    expect(cache.getTtlSeconds()).toBe(30);
+    expect(DEFAULT_ESCROW_PROOF_CACHE_TTL_SECONDS).toBe(30);
+  });
+
+  it('returns null on a cache miss', async () => {
+    await expect(cache.get<SampleProof>(ESCROW_ID)).resolves.toBeNull();
+  });
+
+  it('returns the cached payload on a cache hit', async () => {
+    const payload = sampleProof();
+    await cache.set(ESCROW_ID, payload);
+
+    await expect(cache.get<SampleProof>(ESCROW_ID)).resolves.toEqual(payload);
+    const remainingTtl = await redis.ttl(buildEscrowProofCacheKey(ESCROW_ID));
+    expect(remainingTtl).toBe(30);
+  });
+
+  it('expires entries after the TTL elapses', async () => {
+    const payload = sampleProof();
+    await cache.set(ESCROW_ID, payload);
+    await expect(cache.get<SampleProof>(ESCROW_ID)).resolves.toEqual(payload);
+
+    now += 30_000;
+
+    await expect(cache.get<SampleProof>(ESCROW_ID)).resolves.toBeNull();
+  });
+
+  it('computes and caches on a miss through getOrCompute, then serves from cache', async () => {
     const load = jest.fn(async () => sampleProof());
 
-    const first = await cache.getOrLoad('escrow-1', load);
-    now = 500;
-    const second = await cache.getOrLoad('escrow-1', load);
+    const first = await cache.getOrCompute(ESCROW_ID, load);
+    const second = await cache.getOrCompute(ESCROW_ID, load);
 
-    expect(first.stale).toBe(false);
-    expect(second.stale).toBe(false);
-    expect(second.value).toEqual(sampleProof());
-    expect(load).toHaveBeenCalledTimes(1);
-    await expect(cache.get<SampleProof>('escrow-1')).resolves.toEqual(sampleProof());
-  });
-
-  it('serves the previous value flagged stale within MAX_STALE_TOLERANCE and refreshes in background', async () => {
-    let now = 0;
-    const cache = new EscrowProofCache({
-      ttlMs: 1_000,
-      maxStaleToleranceMs: 5_000,
-      now: () => now,
-      redis: null,
-    });
-
-    await cache.getOrLoad('escrow-1', async () => sampleProof());
-    now = 1_500;
-
-    let resolveRefresh: ((value: SampleProof) => void) | undefined;
-    const refreshPromise = new Promise<SampleProof>((resolve) => {
-      resolveRefresh = resolve;
-    });
-    const load = jest.fn(async () => refreshPromise);
-
-    const firstStaleRead = await cache.getOrLoad('escrow-1', load);
-    const secondStaleRead = await cache.getOrLoad('escrow-1', load);
-
-    expect(firstStaleRead.stale).toBe(true);
-    expect(firstStaleRead.value.ledgerSequence).toBe(100);
-    expect(secondStaleRead.stale).toBe(true);
-    expect(load).toHaveBeenCalledTimes(1);
-
-    resolveRefresh?.(sampleProof({ ledgerSequence: 101, transactionHash: 'tx-release-1' }));
-    await flushTasks();
-
-    const freshRead = await cache.getOrLoad('escrow-1', load);
-    expect(freshRead.stale).toBe(false);
-    expect(freshRead.value.transactionHash).toBe('tx-release-1');
+    expect(first).toEqual(sampleProof());
+    expect(second).toEqual(sampleProof());
     expect(load).toHaveBeenCalledTimes(1);
   });
 
-  it('blocks until verification completes once the stale tolerance has elapsed', async () => {
-    let now = 0;
-    const cache = new EscrowProofCache({
-      ttlMs: 1_000,
-      maxStaleToleranceMs: 2_000,
-      now: () => now,
-      redis: null,
-    });
+  it('removes the entry on explicit invalidation', async () => {
+    await cache.set(ESCROW_ID, sampleProof());
+    await cache.invalidate(ESCROW_ID);
 
-    await cache.getOrLoad('escrow-1', async () => sampleProof());
-    now = 4_000;
-
-    const load = jest.fn(async () =>
-      sampleProof({ ledgerSequence: 105, transactionHash: 'tx-refund-1' }),
-    );
-    const result = await cache.getOrLoad('escrow-1', load);
-
-    expect(result.stale).toBe(false);
-    expect(result.value.transactionHash).toBe('tx-refund-1');
-    expect(load).toHaveBeenCalledTimes(1);
-    await expect(cache.getStale<SampleProof>('escrow-1')).resolves.toEqual(result.value);
+    await expect(cache.get<SampleProof>(ESCROW_ID)).resolves.toBeNull();
   });
 
-  it('deduplicates concurrent refreshes per key after expiry', async () => {
-    let now = 0;
-    const cache = new EscrowProofCache({
-      ttlMs: 1_000,
-      maxStaleToleranceMs: 0,
-      now: () => now,
-      redis: null,
+  it('does not invalidate when the confirmation is not newer', async () => {
+    await cache.set(ESCROW_ID, sampleProof());
+
+    const invalidatedSame = await cache.invalidateIfNewer(ESCROW_ID, {
+      ledgerSequence: 100,
+      transactionHash: 'tx-fund-1',
+    });
+    const invalidatedOlder = await cache.invalidateIfNewer(ESCROW_ID, {
+      ledgerSequence: 99,
+      transactionHash: 'tx-fund-1',
     });
 
-    await cache.getOrLoad('escrow-1', async () => sampleProof());
-    now = 2_000;
-
-    let resolveLoad: ((value: SampleProof) => void) | undefined;
-    const load = jest.fn(
-      async () =>
-        new Promise<SampleProof>((resolve) => {
-          resolveLoad = resolve;
-        }),
-    );
-
-    const pendingA = cache.getOrLoad('escrow-1', load);
-    const pendingB = cache.getOrLoad('escrow-1', load);
-    await flushTasks();
-    expect(load).toHaveBeenCalledTimes(1);
-
-    resolveLoad?.(sampleProof({ ledgerSequence: 102, transactionHash: 'tx-new' }));
-    const [resultA, resultB] = await Promise.all([pendingA, pendingB]);
-
-    expect(resultA.value.transactionHash).toBe('tx-new');
-    expect(resultB.value.transactionHash).toBe('tx-new');
-    expect(load).toHaveBeenCalledTimes(1);
+    expect(invalidatedSame).toBe(false);
+    expect(invalidatedOlder).toBe(false);
+    await expect(cache.get<SampleProof>(ESCROW_ID)).resolves.not.toBeNull();
   });
 
-  it('invalidates early when a newer ledger confirmation or transaction hash lands', async () => {
-    const cache = new EscrowProofCache({
-      ttlMs: 60_000,
-      maxStaleToleranceMs: 60_000,
-      now: () => 1_000,
-      redis: null,
+  it('invalidates when a newer ledger confirmation is observed', async () => {
+    await cache.set(ESCROW_ID, sampleProof());
+
+    const invalidated = await cache.invalidateIfNewer(ESCROW_ID, {
+      ledgerSequence: 101,
+      transactionHash: 'tx-release-1',
     });
 
-    await cache.set('escrow-1', sampleProof());
-
-    await expect(
-      cache.invalidateIfNewer('escrow-1', {
-        ledgerSequence: 100,
-        transactionHash: 'tx-fund-1',
-      }),
-    ).resolves.toBe(false);
-
-    await expect(
-      cache.invalidateOnNewerConfirmation('escrow-1', {
-        ledgerSequence: 100,
-        transactionHash: 'tx-refund-same-ledger',
-      }),
-    ).resolves.toBe(true);
-    await expect(cache.get<SampleProof>('escrow-1')).resolves.toBeNull();
-
-    await cache.set('escrow-1', sampleProof());
-    await expect(cache.onLedgerConfirmation('escrow-1', 101, 'tx-release-1')).resolves.toBe(true);
-    await expect(cache.get<SampleProof>('escrow-1')).resolves.toBeNull();
+    expect(invalidated).toBe(true);
+    await expect(cache.get<SampleProof>(ESCROW_ID)).resolves.toBeNull();
   });
 
-  it('supports getOrCompute, getOrRefresh, explicit invalidation, and clearing state', async () => {
-    let now = 0;
-    const cache = new EscrowProofCache({
-      ttlMs: 100,
-      maxStaleToleranceMs: 100,
-      now: () => now,
-      redis: null,
+  it('invalidates when a new transaction hash is observed on the same ledger', async () => {
+    await cache.set(ESCROW_ID, sampleProof());
+
+    const invalidated = await cache.invalidateOnNewerConfirmation(ESCROW_ID, {
+      ledgerSequence: 100,
+      transactionHash: 'tx-refund-1',
     });
+
+    expect(invalidated).toBe(true);
+    await expect(cache.get<SampleProof>(ESCROW_ID)).resolves.toBeNull();
+  });
+
+  it('fails open on Redis read/write/delete errors and logs a warning', async () => {
+    redis.simulateOutage();
+
+    await expect(cache.get<SampleProof>(ESCROW_ID)).resolves.toBeNull();
+    await expect(cache.set(ESCROW_ID, sampleProof())).resolves.toBeUndefined();
+    await expect(cache.invalidate(ESCROW_ID)).resolves.toBeUndefined();
+
     const load = jest.fn(async () => sampleProof());
-
-    await expect(cache.getOrCompute('escrow-1', load)).resolves.toEqual(sampleProof());
-    now = 150;
-    const refreshed = await cache.getOrRefresh('escrow-1', load);
-    expect(refreshed.stale).toBe(true);
-    await flushTasks();
-
-    await cache.invalidate('escrow-1');
-    await expect(cache.get<SampleProof>('escrow-1')).resolves.toBeNull();
-
-    await cache.set('escrow-1', sampleProof());
-    cache.clear();
-    await expect(cache.get<SampleProof>('escrow-1')).resolves.toBeNull();
+    await expect(cache.getOrCompute(ESCROW_ID, load)).resolves.toEqual(sampleProof());
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(warnSpy).toHaveBeenCalled();
   });
 
-  it('fails open to local memory when Redis errors occur', async () => {
-    const failingRedis = {
-      status: 'ready',
-      get: jest.fn(async () => {
-        throw new Error('redis down');
-      }),
-      set: jest.fn(async () => {
-        throw new Error('redis down');
-      }),
-      del: jest.fn(async () => {
-        throw new Error('redis down');
-      }),
-    };
-    const cache = new EscrowProofCache({ ttlMs: 5_000, redis: failingRedis });
-    const load = jest.fn(async () => sampleProof());
+  it('fails open when no Redis client is available', async () => {
+    mockRedisHolder.client = null;
+    const payload = sampleProof();
+    const load = jest.fn(async () => payload);
 
-    await expect(cache.getOrCompute('escrow-1', load)).resolves.toEqual(sampleProof());
-    await expect(cache.getOrCompute('escrow-1', load)).resolves.toEqual(sampleProof());
-    expect(load).toHaveBeenCalledTimes(1);
+    await expect(cache.get<SampleProof>(ESCROW_ID)).resolves.toBeNull();
+    await expect(cache.set(ESCROW_ID, payload)).resolves.toBeUndefined();
+    await expect(cache.invalidate(ESCROW_ID)).resolves.toBeUndefined();
+    await expect(cache.getOrCompute(ESCROW_ID, load)).resolves.toEqual(payload);
   });
 });

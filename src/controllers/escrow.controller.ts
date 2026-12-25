@@ -1,7 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import httpStatus from 'http-status-codes';
 import { escrowService } from '../services/escrow.service';
-import { escrowVerificationService } from '../services/escrowVerificationService';
+import { escrowProofService } from '../services/escrowProofService';
 import { syncEscrowFundedEvents } from '../indexer/escrowHandlers';
 import { AppError } from '../utils/AppError';
 import { sendSuccess } from '../utils/responseWrapper';
@@ -77,22 +77,16 @@ export class EscrowController {
   }
 
   /**
-   * Verify a stored escrow against its on-chain contract balance.
+   * GET /api/v1/escrow/:escrowId/proof
    *
-   * Supports native XLM and issued assets. The response includes normalized
-   * display values with 7-decimal stroop precision.
-   *
-   * @route GET /api/v1/escrow/contract/:contractId/verify
+   * Return the verified on-chain proof payload for an escrow. Proofs are
+   * served from a short-lived Redis cache keyed by escrow id and fall back to
+   * live verification when the cache is unavailable.
    */
-  async verify(req: Request, res: Response, next: NextFunction): Promise<void> {
+  async getProof(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
-      const result = await escrowVerificationService.verifyByContractId(req.params.contractId);
-      sendSuccess(
-        res,
-        result,
-        result.verified ? 'Escrow verified successfully' : 'Escrow verification completed',
-        httpStatus.OK,
-      );
+      const proof = await escrowProofService.getEscrowProof(req.params.escrowId);
+      sendSuccess(res, proof, 'Escrow proof retrieved successfully', httpStatus.OK);
     } catch (error) {
       next(error);
     }

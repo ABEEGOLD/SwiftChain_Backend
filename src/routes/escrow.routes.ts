@@ -18,7 +18,7 @@ import { verifyEscrow } from '../controllers/escrowController';
  *   GET  /api/v1/escrow/:id/verify             — versioned on-chain verification proof
  *   GET  /api/v1/escrow/delivery/:deliveryId  — escrow record for a delivery
  *   GET  /api/v1/escrow/contract/:contractId  — escrow record for a contract id
- *   GET  /api/v1/escrow/contract/:contractId/verify — verify escrow against on-chain balance
+ *   GET  /api/v1/escrow/:escrowId/proof       — cached on-chain proof payload for an escrow
  *   GET  /api/v1/escrow/:escrowId/verification — canonical verification DTO
  *   POST /api/v1/escrow/sync                  — manually trigger an escrow_funded indexer poll
  *   POST /api/v1/escrow/release               — release an escrow with distributed locking
@@ -238,7 +238,7 @@ router.get(
 
 router.get('/delivery/:deliveryId', escrowController.getByDelivery.bind(escrowController));
 router.get('/contract/:contractId', escrowController.getByContract.bind(escrowController));
-router.get('/:id/verify', verifyEscrow);
+router.get('/:escrowId/proof', escrowController.getProof.bind(escrowController));
 router.get('/:escrowId/verification', escrowController.getVerification.bind(escrowController));
 
 /**

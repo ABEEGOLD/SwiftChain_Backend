@@ -256,7 +256,7 @@ export class EscrowService {
     }
 
     // A newer on-chain confirmation landed — drop any cached proof so the
-    // verification endpoints reflect the new transaction/ledger immediately.
+    // verification endpoint reflects the new transaction/ledger immediately.
     await escrowProofCache.invalidateIfNewer(String(escrow._id), {
       ledgerSequence: input.ledger ?? null,
       transactionHash: input.transactionHash,

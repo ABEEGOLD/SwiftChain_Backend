@@ -145,10 +145,6 @@ interface EnvConfig {
   ETA_CACHE_TTL_SECONDS: number;
   /** TTL (s) for cached verified escrow proof payloads. Default: 30 */
   ESCROW_PROOF_CACHE_TTL_SECONDS: number;
-  /** How long (s) an expired proof may still be served as stale. Default: 60 */
-  ESCROW_PROOF_MAX_STALE_TOLERANCE_SECONDS: number;
-  /** Maximum escrows verified in one bulk fleet verification page. Default: 50 */
-  BULK_ESCROW_VERIFY_MAX_BATCH: number;
   /** Geohash precision used to key the ETA cache. Default: 7 */
   ETA_GEOHASH_PRECISION: number;
   /** Google Maps Directions API key. Blank disables live routing. */
@@ -562,10 +558,6 @@ const envSchema = z.object({
   // ── ETA cache / routing ──────────────────────────────────────
   ETA_CACHE_TTL_SECONDS: numeric(z.coerce.number().int().min(1).default(600)),
   ESCROW_PROOF_CACHE_TTL_SECONDS: numeric(z.coerce.number().int().min(1).max(86400).default(30)),
-  ESCROW_PROOF_MAX_STALE_TOLERANCE_SECONDS: numeric(
-    z.coerce.number().int().min(0).max(86400).default(60),
-  ),
-  BULK_ESCROW_VERIFY_MAX_BATCH: numeric(z.coerce.number().int().min(1).max(100).default(50)),
   ETA_GEOHASH_PRECISION: numeric(z.coerce.number().int().min(1).max(12).default(7)),
   GOOGLE_MAPS_API_KEY: z.string().default(''),
   OPENWEATHER_API_KEY: z.string().default(''),

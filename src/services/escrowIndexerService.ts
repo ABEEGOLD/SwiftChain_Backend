@@ -47,6 +47,12 @@ export class EscrowIndexerService {
       confirmedAt: new Date(timestamp * 1000),
     });
 
+    await escrowProofCache.invalidateIfNewer(String(updated._id), {
+      ledgerSequence: ledger,
+      transactionHash,
+      confirmedAt: new Date(timestamp * 1000),
+    });
+
     logger.info(
       `[EscrowIndexerService] Escrow released: escrowId=${escrowId} txHash=${transactionHash} ledger=${ledger}`,
     );

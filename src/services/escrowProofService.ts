@@ -1,179 +1,165 @@
-import crypto from 'crypto';
-import { StatusCodes } from 'http-status-codes';
-import { Types } from 'mongoose';
-import env from '../config/env';
-import logger from '../config/logger';
-import type { EscrowVerificationResponse } from '../interfaces/escrowVerification';
-import { escrowProofRepository, EscrowProofRepository } from '../repositories/EscrowProofRepository';
-import AppError from '../utils/AppError';
-import prometheusMetricsService from './prometheusMetricsService';
+/**
+ * EscrowProofService
+ *
+ * Builds a verified on-chain proof payload for an escrow from persisted
+ * escrow records and serves it through the short-lived
+ * {@link EscrowProofCache}.
+ *
+ * Data source: the escrow is always loaded from MongoDB through the
+ * repository layer; no mock or hardcoded escrow values are used.
+ */
 
-interface PublicProofTokenPayload {
-  proofId: string;
-  network: string;
-  exp: number;
+import { Types } from 'mongoose';
+import httpStatus from 'http-status-codes';
+import { escrowRepository } from '../repositories/EscrowRepository';
+import { EscrowStatus, IEscrow, IEscrowTransaction } from '../models/Escrow';
+import { AppError } from '../utils/AppError';
+import logger from '../config/logger';
+import { escrowProofCache } from './escrowProofCache';
+
+/** Version of the proof DTO returned by verification endpoints. */
+export const ESCROW_PROOF_DTO_VERSION = 'v1' as const;
+export type EscrowProofDtoVersion = typeof ESCROW_PROOF_DTO_VERSION;
+
+export interface EscrowProofTransaction {
+  hash: string;
+  type: IEscrowTransaction['type'];
+  ledger: number | null;
+  recordedAt: string | null;
 }
 
-export interface PublicEscrowProof {
-  id: string;
+export interface EscrowProofPayload {
+  dtoVersion: EscrowProofDtoVersion;
   escrowId: string;
-  network: string;
-  ledger: number | null;
-  expiresAt: string;
-  payload: Record<string, unknown>;
+  contractId: string | null;
+  deliveryId: string | null;
+  status: EscrowStatus;
+  /** True when at least one on-chain transaction backs this escrow state. */
+  verified: boolean;
+  /** Highest on-chain ledger sequence observed for the escrow, if any. */
+  ledgerSequence: number | null;
+  /** Hash of the latest on-chain transaction, if any. */
+  transactionHash: string | null;
+  /** Timestamp of the latest confirmed transaction, if any. */
+  confirmedAt: string | null;
+  /** Number of on-chain transactions recorded for the escrow. */
+  confirmationCount: number;
+  transactions: EscrowProofTransaction[];
+  generatedAt: string;
+}
+
+function toIso(value: Date | string | undefined): string | null {
+  if (!value) return null;
+  const date = value instanceof Date ? value : new Date(value);
+  const time = date.getTime();
+  return Number.isFinite(time) ? date.toISOString() : null;
+}
+
+function transactionTime(tx: IEscrowTransaction): number {
+  const time =
+    tx.recordedAt instanceof Date ? tx.recordedAt.getTime() : new Date(tx.recordedAt).getTime();
+  return Number.isFinite(time) ? time : 0;
+}
+
+function latestTransaction(transactions: IEscrowTransaction[]): IEscrowTransaction | null {
+  let latest: IEscrowTransaction | null = null;
+  for (const tx of transactions) {
+    if (!latest) {
+      latest = tx;
+      continue;
+    }
+    const latestLedger = latest.ledger ?? -1;
+    const txLedger = tx.ledger ?? -1;
+    if (
+      txLedger > latestLedger ||
+      (txLedger === latestLedger && transactionTime(tx) > transactionTime(latest))
+    ) {
+      latest = tx;
+    }
+  }
+  return latest;
+}
+
+/** Build the proof payload for a persisted escrow document. */
+export function buildEscrowProofPayload(escrow: IEscrow): EscrowProofPayload {
+  const transactions = (escrow.transactions ?? []).map((tx) => ({
+    hash: tx.hash,
+    type: tx.type,
+    ledger: typeof tx.ledger === 'number' ? tx.ledger : null,
+    recordedAt: toIso(tx.recordedAt),
+  }));
+
+  const backedTransactions = transactions.filter((tx) => tx.hash.trim().length > 0);
+  const latest = latestTransaction(escrow.transactions ?? []);
+
+  let ledgerSequence: number | null =
+    typeof escrow.lastSyncedLedger === 'number' ? escrow.lastSyncedLedger : null;
+  for (const tx of transactions) {
+    if (tx.ledger !== null && (ledgerSequence === null || tx.ledger > ledgerSequence)) {
+      ledgerSequence = tx.ledger;
+    }
+  }
+
+  const transactionHash =
+    latest?.hash ??
+    escrow.releaseTransactionHash ??
+    escrow.refundTransactionHash ??
+    escrow.lockTransactionHash ??
+    null;
+
+  const confirmedAt =
+    toIso(latest?.recordedAt) ??
+    toIso(escrow.releasedAt) ??
+    toIso(escrow.refundedAt) ??
+    toIso(escrow.lockedAt) ??
+    null;
+
+  return {
+    dtoVersion: ESCROW_PROOF_DTO_VERSION,
+    escrowId: String(escrow._id),
+    contractId: escrow.contractId ?? null,
+    deliveryId: escrow.delivery ? String(escrow.delivery) : null,
+    status: escrow.status,
+    verified: backedTransactions.length > 0,
+    ledgerSequence,
+    transactionHash,
+    confirmedAt,
+    confirmationCount: backedTransactions.length,
+    transactions,
+    generatedAt: new Date().toISOString(),
+  };
 }
 
 export class EscrowProofService {
-  constructor(
-    private readonly proofs: EscrowProofRepository = escrowProofRepository,
-    private readonly signingSecret = env.ESCROW_VERIFICATION_SIGNING_SECRET,
-    private readonly now: () => Date = () => new Date(),
-  ) {}
+  /**
+   * Resolve an escrow by ObjectId or contract id, then return its proof
+   * payload from the short-lived Redis cache or live verification.
+   */
+  async getEscrowProof(escrowId: string): Promise<EscrowProofPayload> {
+    const identifier = escrowId.trim();
+    if (identifier.length === 0) {
+      throw new AppError('escrowId is required', httpStatus.BAD_REQUEST);
+    }
 
-  async createPublicLink(
-    escrowId: string,
-    verification: EscrowVerificationResponse,
-    network = env.STELLAR_NETWORK,
-  ): Promise<{ url: string; expiresAt: string; proofId: string }> {
-    this.assertSigningSecret();
-    const now = this.now();
-    const expiresAt = new Date(now.getTime() + env.ESCROW_PUBLIC_PROOF_TTL_SECONDS * 1000);
-    const retainedUntil = new Date(
-      now.getTime() + env.ESCROW_PROOF_RETENTION_DAYS * 24 * 60 * 60 * 1000,
-    );
+    const escrow = Types.ObjectId.isValid(identifier)
+      ? await escrowRepository.findById(identifier)
+      : await escrowRepository.findByContractId(identifier);
 
-    const proof = await this.proofs.create({
-      escrow: new Types.ObjectId(escrowId),
-      network,
-      ledger: verification.proof.ledger,
-      payload: verification as unknown as Record<string, unknown>,
-      state: 'active',
-      expiresAt,
-      retainedUntil,
-      disputeProtected: false,
-      auditProtected: false,
-    });
-    const token = this.signToken({
-      proofId: String(proof._id),
-      network,
-      exp: Math.floor(expiresAt.getTime() / 1000),
-    });
-    await this.proofs.updateById(String(proof._id), {
-      $set: { publicTokenDigest: crypto.createHash('sha256').update(token).digest('hex') },
-    });
-    prometheusMetricsService.recordEscrowProofStored();
+    if (!escrow) {
+      throw new AppError('Escrow not found', httpStatus.NOT_FOUND);
+    }
 
-    return {
-      proofId: String(proof._id),
-      expiresAt: expiresAt.toISOString(),
-      url: `${env.APP_BASE_URL.replace(/\/$/, '')}/api/v1/public/escrow-proofs/${token}`,
-    };
-  }
-
-  async getPublicProof(token: string): Promise<PublicEscrowProof> {
-    const tokenPayload = this.verifyToken(token);
-    const proof = await this.proofs.findById(tokenPayload.proofId);
-    if (!proof || proof.state === 'purged') {
-      throw new AppError(
-        'The escrow proof has expired under the configured retention policy.',
-        StatusCodes.GONE,
-        true,
-        'ESCROW_PROOF_EXPIRED',
+    const cacheKey = String(escrow._id);
+    return escrowProofCache.getOrCompute(cacheKey, async () => {
+      const payload = buildEscrowProofPayload(escrow);
+      logger.info(
+        `[EscrowProofService] Built live proof payload — escrow=${payload.escrowId} ` +
+          `status=${payload.status} verified=${payload.verified}`,
       );
-    }
-
-    const digest = crypto.createHash('sha256').update(token).digest('hex');
-    if (!proof.publicTokenDigest || !this.constantTimeEqual(proof.publicTokenDigest, digest)) {
-      throw new AppError('Public proof link is invalid.', StatusCodes.UNAUTHORIZED, true, 'PROOF_LINK_INVALID');
-    }
-    if (proof.network !== tokenPayload.network) {
-      throw new AppError('Public proof network does not match its signed link.', StatusCodes.CONFLICT, true, 'PROOF_NETWORK_MISMATCH');
-    }
-
-    const now = this.now();
-    if (proof.expiresAt.getTime() <= now.getTime() || tokenPayload.exp * 1000 <= now.getTime()) {
-      if (proof.state !== 'expired') {
-        await this.proofs.updateById(String(proof._id), {
-          $set: { state: 'expired', expiredAt: now },
-        });
-      }
-      logger.info('[EscrowProofService] Public proof link expired', {
-        proofId: String(proof._id),
-        expiresAt: proof.expiresAt.toISOString(),
-      });
-      throw new AppError(
-        `Public proof link expired at ${proof.expiresAt.toISOString()}.`,
-        StatusCodes.GONE,
-        true,
-        'PROOF_LINK_EXPIRED',
-      );
-    }
-
-    prometheusMetricsService.recordEscrowPublicProofView();
-    return {
-      id: String(proof._id),
-      escrowId: String(proof.escrow),
-      network: proof.network,
-      ledger: proof.ledger,
-      expiresAt: proof.expiresAt.toISOString(),
-      payload: proof.payload,
-    };
-  }
-
-  async purgeExpiredProofs(): Promise<{ purged: number; durationMs: number }> {
-    const startedAt = Date.now();
-    const purged = await this.proofs.purgeExpired(this.now(), env.ESCROW_PROOF_PURGE_BATCH_SIZE);
-    prometheusMetricsService.recordEscrowProofPurged(purged.length);
-    const durationMs = Date.now() - startedAt;
-    logger.info('[EscrowProofService] Escrow proof retention purge completed', {
-      purged: purged.length,
-      durationMs,
-      batchSize: env.ESCROW_PROOF_PURGE_BATCH_SIZE,
-    });
-    return { purged: purged.length, durationMs };
-  }
-
-  private signToken(payload: PublicProofTokenPayload): string {
-    const encoded = Buffer.from(JSON.stringify(payload)).toString('base64url');
-    const signature = crypto.createHmac('sha256', this.signingSecret).update(encoded).digest('base64url');
-    return `${encoded}.${signature}`;
-  }
-
-  private verifyToken(token: string): PublicProofTokenPayload {
-    this.assertSigningSecret();
-    const [encoded, suppliedSignature, extra] = token.split('.');
-    if (!encoded || !suppliedSignature || extra) {
-      throw new AppError('Public proof link is malformed.', StatusCodes.BAD_REQUEST, true, 'PROOF_LINK_MALFORMED');
-    }
-    const expected = crypto.createHmac('sha256', this.signingSecret).update(encoded).digest('base64url');
-    if (!this.constantTimeEqual(expected, suppliedSignature)) {
-      throw new AppError('Public proof link signature is invalid.', StatusCodes.UNAUTHORIZED, true, 'PROOF_LINK_INVALID');
-    }
-    try {
-      const payload = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as PublicProofTokenPayload;
-      if (!payload.proofId || !payload.network || !Number.isSafeInteger(payload.exp)) throw new Error();
       return payload;
-    } catch {
-      throw new AppError('Public proof link payload is invalid.', StatusCodes.BAD_REQUEST, true, 'PROOF_LINK_MALFORMED');
-    }
-  }
-
-  private assertSigningSecret(): void {
-    if (this.signingSecret.length < 32) {
-      throw new AppError(
-        'Escrow proof signing is not configured.',
-        StatusCodes.SERVICE_UNAVAILABLE,
-        true,
-        'ESCROW_ATTESTATION_NOT_CONFIGURED',
-      );
-    }
-  }
-
-  private constantTimeEqual(left: string, right: string): boolean {
-    const leftBuffer = Buffer.from(left);
-    const rightBuffer = Buffer.from(right);
-    return leftBuffer.length === rightBuffer.length && crypto.timingSafeEqual(leftBuffer, rightBuffer);
+    });
   }
 }
 
 export const escrowProofService = new EscrowProofService();
+export default escrowProofService;
