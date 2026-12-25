@@ -1,5 +1,46 @@
 # Escrow Verification Response Migration Note
 
+## v1.1 — on-chain balance verification (Issue #349)
+
+`version` is now `"1.1"`. The `balances` block gains four fields; nothing was
+removed or renamed, so a consumer reading `amount`, `assetCode` or
+`assetIssuer` needs no change beyond accepting the new version string.
+
+```jsonc
+"balances": {
+  "amount": 125,
+  "assetCode": "XLM",
+  "assetIssuer": null,
+  "balanceMatch": "match",        // "match" | "mismatch" | "unavailable"
+  "onChainBalance": "1250000000", // stroops, string; null when unreadable
+  "localBalance": "1250000000",   // stroops, string
+  "balanceReason": null           // why it failed, or how the figures differed
+}
+```
+
+`balanceMatch` reports whether the balance the escrow contract actually holds
+agrees with the locked amount on record.
+
+**`unavailable` is not a weaker `mismatch`.** It means the comparison could not
+be made at all — no contract id, an unreachable RPC node, or a missing or
+malformed contract entry. Those are operational problems, never evidence of a
+discrepancy. Only a confirmed `mismatch` is counted in
+`swiftchain_escrow_balance_mismatch_total{asset}` and surfaced at
+`GET /api/v1/admin/escrows/flagged?type=balance_mismatch`.
+
+The comparison is exact and runs in stroops on `bigint`: the local amount is
+converted *up* rather than the contract balance converted down, because
+comparing in the larger unit would let sub-unit drift pass as a match.
+
+These fields are inside the signed envelope, so the HMAC attestation now covers
+the comparison too — an attestation that the backend's own figure is
+self-consistent would be worth little on its own.
+
+Because verification is on the read path of all five endpoints below, a failed
+balance read degrades to `unavailable` rather than failing the request. Reads
+are cached for `SOROBAN_STATE_CACHE_TTL_MS`, which bounds the added latency.
+
+
 This note covers the migration from ad-hoc escrow verification payloads to the canonical, versioned `EscrowVerificationResponse` DTO (Issue #357).
 
 ## What changed

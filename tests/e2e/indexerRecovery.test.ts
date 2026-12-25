@@ -114,6 +114,7 @@ const createPoller = (
     subscriptions: [{ eventType: 'escrow', topic: TOPIC, handle }],
     intervalMs: 60_000,
     pageSize,
+    validatePayloads: false,
   });
 
 // ─── Tests ─────────────────────────────────────────────────────────────────────

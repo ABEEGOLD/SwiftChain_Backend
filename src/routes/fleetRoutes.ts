@@ -6,6 +6,7 @@ import {
   inviteDriver,
   respondToInvitation,
   getFleetMetrics,
+  verifyFleetEscrows,
   getAllFleets,
   getFleetById,
   updateFleet,
@@ -45,6 +46,23 @@ router.post('/', requireRole(UserRole.ENTERPRISE), createFleet);
  * @access  Enterprise/Admin
  */
 router.get('/', requireRole(UserRole.ENTERPRISE), fleetListQuery, getAllFleets);
+
+/**
+ * @route   GET /api/v1/fleets/:id/escrows/verify
+ * @desc    Bulk-verify the fleet's escrows in one paginated request
+ * @access  Authenticated (fleet owner, fleet member, or admin)
+ */
+router.get(
+  '/:id/escrows/verify',
+  buildQueryOptions({
+    sortableFields: [],
+    filterableFields: {},
+    defaultSort: { createdAt: -1 },
+    defaultLimit: 20,
+    maxLimit: 100,
+  }),
+  verifyFleetEscrows,
+);
 
 /**
  * @route   GET /api/v1/fleets/:id

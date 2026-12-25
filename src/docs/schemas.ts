@@ -274,6 +274,39 @@ export const schemas: SchemaMap = {
       sizeBytes: { type: 'integer', example: 204800 },
       uploadedBy: { type: 'string', example: '6512f1a2b3c4d5e6f7890abc' },
       uploadedAt: { type: 'string', format: 'date-time' },
+      contentHash: { type: 'string', example: 'a3f1...' },
+    },
+  },
+  HandoffStatus: {
+    type: 'object',
+    properties: {
+      deliveryId: { type: 'string', example: '6512f1a2b3c4d5e6f7890abc' },
+      state: {
+        type: 'string',
+        enum: ['issued', 'verified', 'expired', 'reused'],
+        example: 'issued',
+      },
+      timestamps: {
+        type: 'object',
+        properties: {
+          issuedAt: { type: 'string', format: 'date-time', nullable: true },
+          expiresAt: { type: 'string', format: 'date-time', nullable: true },
+          verifiedAt: { type: 'string', format: 'date-time', nullable: true },
+          lastAttemptAt: { type: 'string', format: 'date-time', nullable: true },
+        },
+      },
+      actorId: { type: 'string', nullable: true },
+      onChainProof: {
+        type: 'object',
+        nullable: true,
+        properties: {
+          contractId: { type: 'string', nullable: true },
+          ledgerSequence: { type: 'integer', nullable: true },
+          transactionHash: { type: 'string', nullable: true },
+          confirmationCount: { type: 'integer', example: 1 },
+        },
+      },
+      reason: { type: 'string', nullable: true },
     },
   },
   BulkDeliveryRowError: {

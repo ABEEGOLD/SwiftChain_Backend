@@ -28,6 +28,20 @@ function getRequester(req: Request): EscrowVerificationRequester {
  * operators (or a scheduled job) trigger a poll of the RPC node for new
  * `escrow_funded` events on demand.
  */
+function requestAuditContext(req: Request, isPublic = false): VerificationAuditContext {
+  const user = (req as Request & { user?: IUser }).user;
+  const authorization = req.headers.authorization;
+  const token =
+    typeof authorization === 'string' ? authorization.replace(/^Bearer\s+/i, '').trim() : null;
+  return {
+    actorId: isPublic ? null : user?._id?.toString() ?? null,
+    actorToken: token && token.length > 0 ? token : null,
+    ip: req.ip ?? null,
+    userAgent: req.get('user-agent') ?? null,
+    public: isPublic,
+  };
+}
+
 export class EscrowController {
   async getByDelivery(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
