@@ -5,8 +5,17 @@ import Escrow, { EscrowStatus, IEscrow } from '../../../src/models/Escrow';
 import { IndexerStatus } from '../../../src/models/IndexerStatus';
 import { stellarConfig } from '../../../src/config/stellar';
 import { EscrowVerificationService } from '../../../src/services/escrowVerificationService';
+import type { EscrowBalanceVerifier } from '../../../src/services/escrowBalanceVerifier';
 import { webhookService } from '../../../src/services/webhookService';
 import type { rpc as StellarRpc } from '@stellar/stellar-sdk';
+
+/** The comparison outcome when no contract balance could be read. */
+const UNAVAILABLE_BALANCE_CHECK = {
+  balanceMatch: 'unavailable' as const,
+  onChainBalance: null,
+  localBalance: null,
+  balanceReason: null,
+};
 
 describe('EscrowVerificationService', () => {
   let mongod: MongoMemoryServer;
@@ -46,6 +55,11 @@ describe('EscrowVerificationService', () => {
       { getLatestLedger: latestLedger },
       'test-signing-secret-that-is-at-least-thirty-two-characters',
       () => new Date('2025-01-01T00:00:00.000Z'),
+      undefined,
+      // Stubbed so the DTO assertion does not depend on whether a Soroban RPC
+      // node happens to be reachable from the test process (#349).
+      { check: jest.fn().mockResolvedValue(UNAVAILABLE_BALANCE_CHECK) } as unknown as
+        EscrowBalanceVerifier,
     );
 
     const sender = new Types.ObjectId();
@@ -114,9 +128,14 @@ describe('EscrowVerificationService', () => {
     );
     expect(response).toStrictEqual(
       expect.objectContaining({
-        version: '1.0',
+        version: '1.1',
         proof: expect.objectContaining({ ledger: 105 }),
-        balances: { amount: 125.5, assetCode: 'XLM', assetIssuer: null },
+        balances: {
+          amount: 125.5,
+          assetCode: 'XLM',
+          assetIssuer: null,
+          ...UNAVAILABLE_BALANCE_CHECK,
+        },
       }),
     );
     expect(Object.keys(response).sort()).toEqual(

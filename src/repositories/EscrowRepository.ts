@@ -1,5 +1,10 @@
 import { Types } from 'mongoose';
-import Escrow, { EscrowStatus, IEscrow, IEscrowTransaction } from '../models/Escrow';
+import Escrow, {
+  EscrowStatus,
+  IEscrow,
+  IEscrowBalanceVerification,
+  IEscrowTransaction,
+} from '../models/Escrow';
 import { BaseRepository } from './BaseRepository';
 import { ReadOptions, WriteOptions } from './types';
 
@@ -81,6 +86,20 @@ export class EscrowRepository extends BaseRepository<IEscrow> {
       },
       { $set: set, $push: { transactions: transaction } },
     );
+  }
+
+  /**
+   * Record the outcome of an asset/balance verification against the contract.
+   *
+   * Written on every verification, not only on mismatch, so the admin review
+   * surface can distinguish "checked and healthy" from "never checked".
+   */
+  async recordBalanceVerification(
+    escrowId: string,
+    verification: IEscrowBalanceVerification,
+  ): Promise<IEscrow | null> {
+    if (!this.isValidId(escrowId)) return null;
+    return this.updateById(escrowId, { balanceVerification: verification } as Partial<IEscrow>);
   }
 
   /** All escrows currently in a given lifecycle state. */
