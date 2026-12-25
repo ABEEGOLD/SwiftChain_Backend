@@ -150,6 +150,31 @@ class PrometheusMetricsService {
     bucketCounts: TOKEN_LIFETIME_BUCKETS_SECONDS.map(() => 0),
   };
   private qrV1LegacyUsedTotal = 0;
+  private escrowProofStoredTotal = 0;
+  private escrowProofPurgedTotal = 0;
+  private escrowPublicProofViewsTotal = 0;
+  private escrowPublicProofThrottledTotal = 0;
+  private escrowArchivedStateHitsTotal = 0;
+
+  public recordEscrowProofStored(): void {
+    this.escrowProofStoredTotal += 1;
+  }
+
+  public recordEscrowProofPurged(count = 1): void {
+    this.escrowProofPurgedTotal += Math.max(0, count);
+  }
+
+  public recordEscrowPublicProofView(): void {
+    this.escrowPublicProofViewsTotal += 1;
+  }
+
+  public recordEscrowPublicProofThrottled(): void {
+    this.escrowPublicProofThrottledTotal += 1;
+  }
+
+  public recordEscrowArchivedStateHit(): void {
+    this.escrowArchivedStateHitsTotal += 1;
+  }
 
   public recordHandoffVerification(
     outcome: ProofVerificationOutcome,
@@ -643,6 +668,31 @@ class PrometheusMetricsService {
       'qr_v1_legacy_used_total',
       'Total legacy v1 QR tokens accepted during v2 migration.',
       this.qrV1LegacyUsedTotal,
+    );
+    counter(
+      'escrow_proof_stored_total',
+      'Total escrow verification proofs persisted since process start.',
+      this.escrowProofStoredTotal,
+    );
+    counter(
+      'escrow_proof_purged_total',
+      'Total escrow verification proofs purged by the retention policy.',
+      this.escrowProofPurgedTotal,
+    );
+    counter(
+      'escrow_public_proof_views_total',
+      'Total successful public escrow proof views.',
+      this.escrowPublicProofViewsTotal,
+    );
+    counter(
+      'escrow_public_proof_throttled_total',
+      'Total public escrow proof requests rejected by rate limiting.',
+      this.escrowPublicProofThrottledTotal,
+    );
+    counter(
+      'escrow_archived_state_hits_total',
+      'Total verification requests served from archived escrow snapshots.',
+      this.escrowArchivedStateHitsTotal,
     );
 
     return lines.join('\n') + '\n';

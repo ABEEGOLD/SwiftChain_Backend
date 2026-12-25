@@ -219,6 +219,12 @@ interface EnvConfig {
   ESCROW_CONTRACT_ID: string;
   /** HMAC key used to sign fresh escrow verification responses. */
   ESCROW_VERIFICATION_SIGNING_SECRET: string;
+  /** Retention window and public-link controls for persisted escrow proofs. */
+  ESCROW_PROOF_RETENTION_DAYS: number;
+  ESCROW_PROOF_PURGE_BATCH_SIZE: number;
+  ESCROW_PUBLIC_PROOF_TTL_SECONDS: number;
+  ESCROW_PUBLIC_PROOF_RATE_WINDOW_MS: number;
+  ESCROW_PUBLIC_PROOF_RATE_MAX: number;
   /** Event topic the escrow indexer filters on. Default: escrow_funded */
   ESCROW_FUNDED_EVENT_TOPIC: string;
   /**
@@ -571,6 +577,15 @@ const envSchema = z.object({
   // ── Escrow indexer ─────────────────────────────────────────────────────────
   ESCROW_CONTRACT_ID: z.string().trim().default(''),
   ESCROW_VERIFICATION_SIGNING_SECRET: z.string().trim().default(''),
+  ESCROW_PROOF_RETENTION_DAYS: numeric(z.coerce.number().int().min(1).default(365)),
+  ESCROW_PROOF_PURGE_BATCH_SIZE: numeric(z.coerce.number().int().min(1).max(5000).default(250)),
+  ESCROW_PUBLIC_PROOF_TTL_SECONDS: numeric(
+    z.coerce.number().int().min(60).max(2_592_000).default(86_400),
+  ),
+  ESCROW_PUBLIC_PROOF_RATE_WINDOW_MS: numeric(
+    z.coerce.number().int().min(1000).default(60_000),
+  ),
+  ESCROW_PUBLIC_PROOF_RATE_MAX: numeric(z.coerce.number().int().min(1).default(60)),
   ESCROW_FUNDED_EVENT_TOPIC: z.string().trim().min(1).default('escrow_funded'),
   INDEXER_POLL_INTERVAL_MS: numeric(z.coerce.number().int().min(1000).max(300000).default(10000)),
   INDEXER_POLL_JITTER_RATIO: numeric(z.coerce.number().min(0).max(0.5).default(0.2)),

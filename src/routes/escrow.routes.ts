@@ -10,6 +10,7 @@ import {
   escrowTimelineQuerySchema,
 } from '../validators/escrowTimelineValidator';
 import authenticate from '../middleware/authenticate';
+import { createEscrowPublicProofLink } from '../controllers/escrowProofController';
 
 /**
  * Escrow routes.
@@ -219,6 +220,7 @@ router.get(
 );
 
 router.get('/:escrowId/verification', escrowController.getVerification.bind(escrowController));
+router.post('/:escrowId/proof/public-link', createEscrowPublicProofLink);
 router.post('/sync', escrowController.sync.bind(escrowController));
 router.post('/release', escrowController.release.bind(escrowController));
 

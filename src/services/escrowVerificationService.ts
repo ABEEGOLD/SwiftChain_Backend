@@ -19,7 +19,9 @@ import { defaultSorobanRpcClient } from './providers/adapters';
 import { stellarConfig } from '../config/stellar';
 import env from '../config/env';
 import AppError from '../utils/AppError';
-import { webhookService, WebhookService } from './webhookService';
+import logger from '../config/logger';
+import { contractAbiService } from './contractAbiService';
+import prometheusMetricsService from './prometheusMetricsService';
 
 export interface EscrowVerificationRequester {
   id: string;
@@ -81,6 +83,12 @@ export class EscrowVerificationService {
     return this.getForEscrow(escrow, requester);
   }
 
+  async listBySchemaVersion(schemaVersion?: string): Promise<IEscrow[]> {
+    return schemaVersion
+      ? this.escrows.findBySchemaVersion(schemaVersion, { sort: { updatedAt: -1 }, limit: 100 })
+      : this.escrows.findNeedingReverification({ sort: { updatedAt: -1 }, limit: 100 });
+  }
+
   /** Build a signed timeline snapshot from a ledger already read by the indexer. */
   async createSnapshot(input: VerificationSnapshotInput): Promise<EscrowVerificationResponse> {
     if (!Number.isSafeInteger(input.latestLedger) || input.latestLedger < 0) {
@@ -111,6 +119,24 @@ export class EscrowVerificationService {
   ): Promise<EscrowVerificationResponse> {
     await this.assertAccess(escrow, requester);
 
+    const activeAbiVersion = this.resolveActiveAbiVersion(escrow);
+    await this.escrows.flagAbiVersionMismatch(activeAbiVersion);
+
+    if (escrow.archivedAt) {
+      prometheusMetricsService.recordEscrowArchivedStateHit();
+      logger.warn('[EscrowVerificationService] Serving archived escrow snapshot', {
+        escrowId: String(escrow._id),
+        contractId: escrow.contractId,
+        archivedAt: escrow.archivedAt.toISOString(),
+      });
+      return this.serializeAtLedger(
+        escrow,
+        escrow.lastSyncedLedger ?? 0,
+        activeAbiVersion,
+        true,
+      );
+    }
+
     let latestLedger: number;
     try {
       latestLedger = (await this.rpcClient.getLatestLedger()).sequence;
@@ -132,21 +158,13 @@ export class EscrowVerificationService {
       );
     }
 
-    const response = await this.serializeAtLedger(escrow, latestLedger);
-    if (
-      !response.stale &&
-      response.proof.transactionHash &&
-      (response.status === EscrowStatus.LOCKED || response.status === EscrowStatus.RELEASED)
-    ) {
-      await this.webhooks.dispatchEscrowEvent(
-        delivery,
-        String(escrow._id),
-        response.status === EscrowStatus.LOCKED ? 'locked' : 'released',
-        response.proof,
-        response.stale,
-        response,
-      );
-    }
+    const response = await this.serializeAtLedger(escrow, latestLedger, activeAbiVersion, false);
+    await this.escrows.stampVerificationVersion(
+      String(escrow._id),
+      ESCROW_VERIFICATION_RESPONSE_VERSION,
+      activeAbiVersion,
+      this.now(),
+    );
     return response;
   }
 
@@ -175,10 +193,12 @@ export class EscrowVerificationService {
   private async serializeAtLedger(
     escrow: IEscrow,
     latestLedger: number,
+    activeAbiVersion = env.CONTRACT_ABI_EXPECTED_VERSION,
+    archived = false,
   ): Promise<EscrowVerificationResponse> {
     const selectedTransaction = this.selectProofTransaction(escrow);
     const proofLedger = selectedTransaction?.ledger ?? escrow.lastSyncedLedger ?? null;
-    const stale = await this.isLedgerStale(escrow, latestLedger);
+    const stale = archived;
     const verifiedAt = this.now().toISOString();
     const assetCode = escrow.assetCode ?? escrow.asset;
 
@@ -195,6 +215,20 @@ export class EscrowVerificationService {
       version: ESCROW_VERIFICATION_RESPONSE_VERSION,
       status: escrow.status,
       stale,
+      availability: archived ? ('escrow_archived' as const) : ('live' as const),
+      archival: archived
+        ? {
+            archivedAt: escrow.archivedAt?.toISOString() ?? verifiedAt,
+            restoreRequired: true,
+            explanation:
+              'Soroban contract state is archived. This response contains the last known off-chain snapshot and requires archival restoration before live verification.',
+          }
+        : null,
+      verificationSchema: {
+        schemaVersion: ESCROW_VERIFICATION_RESPONSE_VERSION,
+        abiVersion: activeAbiVersion,
+        needsReverify: Boolean(escrow.abiVersion && escrow.abiVersion !== activeAbiVersion),
+      },
       proof: {
         ledger: proofLedger,
         transactionHash: selectedTransaction?.hash ?? this.fallbackTransactionHash(escrow),
@@ -257,6 +291,14 @@ export class EscrowVerificationService {
     if (escrow.status === EscrowStatus.RELEASED) return escrow.releaseTransactionHash ?? null;
     if (escrow.status === EscrowStatus.REFUNDED) return escrow.refundTransactionHash ?? null;
     return escrow.lockTransactionHash ?? null;
+  }
+
+  private resolveActiveAbiVersion(escrow: IEscrow): string {
+    const snapshot = contractAbiService.getSnapshot();
+    const status = snapshot.contracts.find(
+      (contract) => contract.contractId === escrow.contractId || contract.name === 'escrow',
+    );
+    return status?.currentVersion ?? status?.expectedVersion ?? env.CONTRACT_ABI_EXPECTED_VERSION;
   }
 }
 
