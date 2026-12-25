@@ -26,6 +26,8 @@ The notification service maps selected `DeliveryStatus` values to user-facing no
 | `delivery.in_progress` | `in_progress`    | Delivery in progress | Delivery `<reference>` is on its way.                             |
 | `delivery.completed`   | `completed`      | Delivery completed   | Delivery `<reference>` has been completed.                        |
 | `delivery.cancelled`   | `cancelled`      | Delivery cancelled   | Delivery `<reference>` has been cancelled.                        |
+| `escrow.locked`        | Indexed escrow lock | Escrow locked    | Escrow for delivery `<reference>` has been confirmed on-chain.    |
+| `escrow.released`      | Indexed escrow release | Escrow released | Escrow for delivery `<reference>` has been released on-chain.   |
 
 The following delivery statuses are not mapped to a user-facing push event by `STATUS_EVENTS`.
 

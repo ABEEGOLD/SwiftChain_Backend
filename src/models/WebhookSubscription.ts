@@ -12,7 +12,7 @@
 
 import mongoose, { Schema, Document, Model, Types } from 'mongoose';
 
-/** Delivery lifecycle events a merchant can subscribe to. */
+/** Delivery and escrow lifecycle events a merchant can subscribe to. */
 export enum WebhookEvent {
   DELIVERY_PENDING = 'delivery.pending',
   DELIVERY_FUNDED = 'delivery.funded',
