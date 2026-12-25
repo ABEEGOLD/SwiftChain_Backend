@@ -360,107 +360,127 @@ curl -i -X POST "$API_ORIGIN/api/v1/escrow/release" \
   }'
 ```
 
-### Issue a Release Pre-Approval
+### Get Escrow Activity Timeline
 
 ```http
-POST /api/v1/escrow/:escrowId/release/preapprove
+GET /api/v1/escrow/:escrowId/timeline
+GET /api/v1/escrow/delivery/:deliveryId/timeline
 ```
 
-**Authentication:** bearer JWT, role `driver` or `admin`.
+Returns the chronological, proof-bearing history of an escrow: every transition
+(`created`, `funded`, `disputed`, `expired`, `released`, `refunded`,
+`resolved`) with the on-chain evidence that backs it.
 
-Mints a short-lived, signed pre-approval bound to one escrow and one nonce,
-which the release flow redeems exactly once. Intended to be called after a
-successful QR handoff, so the frontend can trigger the release without
-re-asserting authorization.
+`:escrowId` accepts the escrow's MongoDB ObjectId, the id of the delivery it
+secures, or the Soroban contract id holding the funds.
 
-`:escrowId` accepts the escrow's MongoDB ObjectId or its Soroban contract id —
-the same identifiers `POST /v1/escrow/release` accepts.
+**Query parameters**
 
-Requires proof of delivery to be on record **and** its HMAC attestation to
-verify. Three independent guards back the token:
+| Name     | Type    | Default | Description                                                     |
+| -------- | ------- | ------- | --------------------------------------------------------------- |
+| `limit`  | integer | `25`    | Entries per page (1–100).                                        |
+| `cursor` | string  | —       | Opaque cursor from a previous response's `pagination.nextCursor`.|
+| `order`  | string  | `asc`   | `asc` for chronological, `desc` for most-recent-first.           |
 
-1. **Signature** — HMAC-SHA256 over the payload with `ESCROW_PREAPPROVAL_SECRET`,
-   compared in constant time, so the escrow id, nonce and expiry cannot be
-   altered after issue.
-2. **Redis TTL** — the nonce is recorded under a key expiring after
-   `ESCROW_PREAPPROVAL_TTL_SECONDS`, so a token never outlives its window.
-3. **Atomic consumption** — redemption deletes that nonce key, so exactly one
-   of N concurrent redemptions wins and every replay is rejected.
+**How the timeline is assembled**
 
-Response (`201`):
+Transitions are aggregated from two independent sources and reconciled:
+
+1. The **event correlation layer** (`EventCorrelation` + `EventLog`) — the
+   authoritative on-chain record, carrying ledger coordinates and the proof
+   payload.
+2. The **escrow transaction history** (`Escrow.transactions[]` and the escrow's
+   lifecycle timestamps) — covers transitions the API recorded before the
+   indexer correlated them, plus admin-side transitions (expiry flagging,
+   resolution) that emit no contract event at all.
+
+Entries are ordered by `(ledgerSequence, eventIndex)` and deduplicated, so a
+transition held by both sources appears exactly once with the strongest
+available proof. `proof.sources` lists which sources contributed, strongest
+first.
+
+`eventIndex` is not persisted on the schema; it is derived from the Soroban
+event id (`"<ledger>-<index>"`) recorded at ingest time, and is `null` for
+events ingested without one.
+
+**Ordering of off-chain transitions.** A transition with no ledger coordinate
+(an admin resolution, for instance) is placed immediately after the on-chain
+event that precedes it in time, so the ordering stays total. `created` is
+always first by definition, even when the escrow row was written after the
+events that reference it — an indexer backfill does exactly that.
+
+**Confirmation counts.** The timeline itself is served from the database. The
+confirmation count additionally needs the current network ledger height from
+Soroban RPC; when that node is unreachable the request still succeeds with
+`proofDegraded: true` and `confirmations: null`, rather than failing.
+
+**Example**
+
+```bash
+curl -s "$BASE_URL/api/v1/escrow/$ESCROW_ID/timeline?limit=3" \
+  -H "Authorization: Bearer $TOKEN"
+```
 
 ```json
 {
   "success": true,
   "data": {
-    "token": "WzEsIjY4Mz...LCJhMWIyIiwxNzY2LDE3NjZd.3f91c0...",
-    "nonce": "9f2c4ab1d0e7...",
-    "escrowId": "<ESCROW_MONGODB_OBJECT_ID>",
-    "deliveryId": "<DELIVERY_MONGODB_OBJECT_ID>",
-    "issuedAt": "2026-12-21T10:00:00.000Z",
-    "expiresAt": "2026-12-21T10:05:00.000Z",
-    "expiresInSeconds": 300
+    "schemaVersion": "1.0.0",
+    "escrowId": "6b242335035a83dbb65de8b5",
+    "deliveryId": "6b242335035a83dbb65de8b4",
+    "contractId": "CDEMOTIMELINECONTRACT000000000000000000000000000000001",
+    "status": "refunded",
+    "order": "asc",
+    "proofDegraded": false,
+    "items": [
+      {
+        "sequence": 1,
+        "transition": "funded",
+        "occurredAt": "2026-09-01T09:00:00.000Z",
+        "topic": "escrow_funded",
+        "cursor": "MjA1MDAwMDoxOjE",
+        "metadata": {
+          "eventId": "0002050000-0000000001",
+          "ledgerClosedAt": "2026-09-01T09:00:00.000Z"
+        },
+        "proof": {
+          "ledgerSequence": 2050000,
+          "eventIndex": 1,
+          "transactionHash": "a1b2c3fund",
+          "eventHash": "sha256:a1b2c3fund",
+          "eventId": "0002050000-0000000001",
+          "ledgerClosedAt": "2026-09-01T09:00:00.000Z",
+          "confirmations": 50000,
+          "confirmed": true,
+          "latestLedger": 2100000,
+          "sources": ["event-correlation", "escrow-transaction", "escrow-record"]
+        }
+      }
+    ],
+    "pagination": {
+      "limit": 3,
+      "total": 4,
+      "count": 3,
+      "hasMore": true,
+      "nextCursor": "MjA1MDA2MDowOjI"
+    }
   },
   "error": null,
-  "message": "Release pre-approval issued successfully"
+  "message": "Escrow timeline retrieved successfully"
 }
 ```
 
-| Code  | Meaning                                                        |
-| ----- | -------------------------------------------------------------- |
-| `201` | Pre-approval issued.                                            |
-| `401` | Missing or invalid bearer token.                                 |
-| `403` | Caller is not a driver or admin.                                 |
-| `404` | No escrow matches the supplied identifier.                       |
-| `409` | Escrow is not in a releasable state.                             |
-| `422` | Proof of delivery missing, or its attestation failed to verify.  |
-| `503` | Redis unavailable, so single-use could not be guaranteed.        |
+**Status codes**
 
-A token that cannot be invalidated is worse than no token, so the endpoint
-fails closed with `503` rather than issuing one when Redis is unreachable.
+| Code  | Meaning                                              |
+| ----- | ---------------------------------------------------- |
+| `200` | Timeline returned.                                   |
+| `400` | Malformed identifier, cursor or paging parameter.     |
+| `401` | Missing or invalid bearer token.                     |
+| `404` | No escrow matches the supplied identifier.           |
 
-### Redeem a Release Pre-Approval
-
-```http
-POST /api/v1/escrow/release/redeem
-```
-
-**Authentication:** bearer JWT, role `driver` or `admin`.
-
-Request body:
-
-```json
-{
-  "token": "<PRE_APPROVAL_TOKEN>",
-  "transactionHash": "<CONFIRMED_RELEASE_TRANSACTION_HASH>",
-  "ledger": 123789
-}
-```
-
-Consumes the nonce, then delegates to the existing release path.
-
-**Why consumption sits outside the release lock.** `releaseEscrow` already
-serialises on the Redlock resource `escrow:release:<escrowId>`. Redlock is not
-re-entrant, so consuming the nonce *inside* that lock before delegating would
-deadlock. The nonce is instead consumed atomically in Redis first, and the
-release then runs through the existing lock — so a pre-approval redeem and a
-manual release still serialise at exactly the point they always did, with the
-escrow's transaction-hash idempotency check as the final backstop.
-
-The nonce is consumed *before* the release is attempted, so a replay is
-rejected even if the first attempt's release later fails.
-
-| Code  | Meaning                                                   |
-| ----- | --------------------------------------------------------- |
-| `200` | Pre-approval redeemed and escrow released.                 |
-| `400` | Malformed token or missing `transactionHash`.              |
-| `401` | Token is malformed, unsigned, or expired.                  |
-| `403` | Caller is not a driver or admin.                           |
-| `409` | Pre-approval has already been redeemed.                    |
-| `503` | Redis unavailable.                                         |
-
-`401` is returned for every authenticity failure without distinguishing which
-check failed, so the response does not help an attacker probe the format.
+`schemaVersion` is bumped only on a breaking change to the payload shape, so a
+client can pin a parser without relying on the path version alone.
 
 ## Indexer Endpoints
 
