@@ -5,7 +5,7 @@ import { disconnectDatabase, waitForActiveTransactions } from '../config/databas
 import { beginRequestDrain, getInFlightRequestCount } from '../middleware/requestTracker';
 import { stopIndexerLagMonitor } from './monitorService';
 import { stopEscrowMonitorService } from './escrowMonitorService';
-import { stopEscrowReconciliationJob } from '../jobs/escrowReconciliationJob';
+import { stopReconciliationJob } from '../jobs/reconciliationJob';
 import { stopEventPoller } from './eventPoller';
 import { shutdownSocketServer, TypedServer } from '../sockets/connectionHandler';
 
@@ -107,7 +107,7 @@ export class GracefulShutdownService {
     try {
       stopEventPoller();
       stopEscrowMonitorService();
-      stopEscrowReconciliationJob();
+      stopReconciliationJob();
       stopIndexerLagMonitor();
       logger.info('[Shutdown] Background jobs stopped');
     } catch (error) {

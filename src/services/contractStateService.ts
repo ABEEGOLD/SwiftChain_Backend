@@ -153,15 +153,12 @@ export class ContractStateService {
     this.cacheTtlMs = cacheTtlMs;
   }
 
-  public async getEscrowState(key: xdr.LedgerKey): Promise<EscrowContractState> {
-    return (await this.getStateEntry(key, 'escrow', escrowStateSchema)).state;
+  public clearCache(): void {
+    this.cache.clear();
   }
 
-  /** Read escrow state together with the ledger sequence that last modified it. */
-  public getEscrowStateSnapshot(
-    key: xdr.LedgerKey,
-  ): Promise<ContractStateSnapshot<EscrowContractState>> {
-    return this.getStateEntry(key, 'escrow', escrowStateSchema);
+  public getEscrowState(key: xdr.LedgerKey): Promise<EscrowContractState> {
+    return this.getState(key, 'escrow', escrowStateSchema);
   }
 
   public async getDeliveryState(key: xdr.LedgerKey): Promise<DeliveryContractState> {

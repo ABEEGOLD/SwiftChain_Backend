@@ -12,7 +12,7 @@ export interface IEventLog extends Document {
   eventData?: Record<string, unknown>;
   indexedAt?: Date;
   processedAt: Date | null;
-  indexedAt?: Date | null;
+  indexedAt?: Date;
   status: 'pending' | 'processed' | 'failed';
   errorMessage?: string | null;
   retries: number;
@@ -312,5 +312,4 @@ EventLogSchema.static(
 );
 
 const EventLog = mongoose.model<IEventLog, IEventLogModel>('EventLog', EventLogSchema);
-
 export default EventLog;

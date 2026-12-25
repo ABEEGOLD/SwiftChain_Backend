@@ -17,6 +17,7 @@ import { startWebhookRetryJob, stopWebhookRetryJob } from './jobs/webhookRetryJo
 import { startAutoAssignmentJob, stopAutoAssignmentJob } from './jobs/autoAssignmentJob';
 import { startDriverRatingJob, stopDriverRatingJob } from './jobs/driverRatingJob';
 import { startEventLogRetryJob, stopEventLogRetryJob } from './jobs/eventLogRetryJob';
+import { startReconciliationJob, stopReconciliationJob } from './jobs/reconciliationJob';
 import { startEventPoller, stopEventPoller } from './services/eventPoller';
 import { startContractAbiMonitor, stopContractAbiMonitor } from './services/contractAbiService';
 import { initializeRedis, disconnectRedis } from './config/redis';
@@ -62,7 +63,7 @@ if (env.NODE_ENV !== 'test') {
   startContractAbiMonitor();
   startEventPoller();
   startEventLogRetryJob();
-  startEventDedupPruneJob();
+  startReconciliationJob();
 }
 
 const gracefulShutdown = (): void => {
@@ -70,6 +71,7 @@ const gracefulShutdown = (): void => {
   stopEventPoller();
   stopContractAbiMonitor();
   stopEventLogRetryJob();
+  stopReconciliationJob();
   stopEscrowMonitorJob();
   stopEscrowReconciliationJob();
   stopWebhookRetryJob();
